@@ -55,3 +55,10 @@ rsconnect/
 .Rhistory
 .DS_Store
 **/.DS_Store
+
+*.log
+*.tex
+*.aux
+*.out
+*_files/
+*_cache/
