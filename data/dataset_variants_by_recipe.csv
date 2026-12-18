@@ -1,0 +1,57 @@
+"model","study","data_assumptions","product","variants_used","variants_with_unused_IA"
+"clm4.5","oleson et al 2013","D5 A11","12 x 2",24,120
+"h08","hanasaki et al 2008a","D5 A10 A21","12 x 8 x 3",288,288
+"h08","hanasaki et al 2008b","D5 A10 A11 B33","12 x 8 x 2 x 7",1344,6720
+"h08","hanasaki et al 2010","D5 A10 A21 A11","12 x 8 x 3 x 2",576,2880
+"h08","hansaki et al 2013a","A21 A11 B33","3 x 2 x 7",42,210
+"h08","hansaki et al 2013b","D5 A10 A21 A11 B33","12 x 8 x 3 x 2 x 7",4032,20160
+"h08","wada et al 2013","D5 A10 D1 A11 B33","12 x 8 x 5 x 2 x 7",6720,33600
+"h08","yoshikawa et al 2014","D5 A11","12 x 2",24,120
+"lpjml","bondeau et al 2006","D5 A10 A11","12 x 8 x 2",192,960
+"lpjml","muller et al 2006","D5 A10 A11","12 x 8 x 2",192,960
+"lpjml","muller et al 2007","D5 A10","12 x 8",96,96
+"lpjml","gerten et al 2008","D5 A10 A11 B33","12 x 8 x 2 x 7",1344,6720
+"lpjml","rost et al 2008","D5 D1 A11 B33","12 x 5 x 2 x 7",840,4200
+"lpjml","rockstrom et al 2009","D5 A10 A11","12 x 8 x 2",192,960
+"lpjml","biemans et al 2011","D5 A10 A11 B33","12 x 8 x 2 x 7",1344,6720
+"lpjml","wada et al 2013","D5 D1 A11 B33","12 x 5 x 2 x 7",840,4200
+"lpjml","jagermeyr et al 2015","D5 D1 A11 B33 B20","12 x 5 x 2 x 7 x 1",840,4200
+"lpjml","schaphoff et al 2018a","D5 A10 A11 B33 B20","12 x 8 x 2 x 7 x 1",1344,6720
+"matsiro","pokhrel et al 2012","D5 A10 A21 D1 A11 B33","12 x 8 x 3 x 5 x 2 x 7",20160,100800
+"matsiro","pokhrel et al 2014","D5 A11 B33","12 x 2 x 7",168,840
+"mpi-hm","hagemann and dumenil 1997","D1","5",5,5
+"mpi-hm","hagemann et al 2011","D5 D1","12 x 5",60,60
+"mpi-hm","stacke and hagemann 2012","D5 A10 D1","12 x 8 x 5",480,480
+"mpi-hm","wada et al 2013","D5 A22 A10 D1 A11","12 x 4 x 8 x 5 x 2",3840,19200
+"pcr-globwb","van beek and bierkens 2008","D5 A10 B13","12 x 8 x 4",384,384
+"pcr-globwb","van beek 2008","D5 A10 B13 D1","12 x 8 x 4 x 5",1920,1920
+"pcr-globwb","van beek et al 2011","D5 A10 B13 D1","12 x 8 x 4 x 5",1920,1920
+"pcr-globwb","wada et al 2011a","D5 A10 B13 A21 A11","12 x 8 x 4 x 3 x 2",2304,11520
+"pcr-globwb","wada et al 2011b","D5 A10 B13 A21 D1 A11 B33","12 x 8 x 4 x 3 x 5 x 2 x 7",80640,403200
+"pcr-globwb","wada et al 2012","D5 A22 B13 D1 A11 B33","12 x 4 x 4 x 5 x 2 x 7",13440,67200
+"pcr-globwb","wada et al 2013","D5 A22 A10 D1 A11","12 x 4 x 8 x 5 x 2",3840,19200
+"pcr-globwb","de graaf et al 2014","D5 D1 B33","12 x 5 x 7",420,420
+"pcr-globwb","wada et al 2014","D5 A22 A10 B13 D1 A11","12 x 4 x 8 x 4 x 5 x 2",15360,76800
+"pcr-globwb","wada et al 2016","D5 A22 A10 B13 D1 A11","12 x 4 x 8 x 4 x 5 x 2",15360,76800
+"pcr-globwb","bosmans et al 2017","D5 A10 D1","12 x 8 x 5",480,480
+"pcr-globwb","sutanudjaja et al 2018","A22 A10 D1 A11 B33","4 x 8 x 5 x 2 x 7",2240,11200
+"vic","haddeland et al 2006a","D5 A11","12 x 2",24,120
+"vic","haddeland et al 2006b","D5 B13 D1 A11","12 x 4 x 5 x 2",480,2400
+"vic","gao et al 2009","D5 B13 D1 A11","12 x 4 x 5 x 2",480,2400
+"vic","wada et al 2013","D5 A22 A10 D1 A11","12 x 4 x 8 x 5 x 2",3840,19200
+"vic","droppers et al 2020","D5 A10 B13 D1 A11 B33","12 x 8 x 4 x 5 x 2 x 7",26880,134400
+"watergap","alcamo et al 1997","D5 A21 D1 B33","12 x 3 x 5 x 7",1260,1260
+"watergap","doll et al 2001","D5 D1 A11 B33","12 x 5 x 2 x 7",840,4200
+"watergap","doll and siebert 2002","D5 A10 B13 A21 D4 D1 A11 B33","12 x 8 x 4 x 3 x 1 x 5 x 2 x 7",80640,403200
+"watergap","alcamo et al 2003a","D5 A10 D4 D1 A11 B33","12 x 8 x 1 x 5 x 2 x 7",6720,33600
+"watergap","alcamo et al 2003b","D5 A11","12 x 2",24,120
+"watergap","wada et al 2013","D5 A10 D1 A11 B33","12 x 8 x 5 x 2 x 7",6720,33600
+"watergap","portmann 2017","D5 B13 A21 D4 D1 B33","12 x 4 x 3 x 1 x 5 x 7",5040,5040
+"watergap","muller schmied et al 2021","D5 B13 D1 A11 B33","12 x 4 x 5 x 2 x 7",3360,16800
+"wbmplus","wisser et al 2008","D5 A21 D1 A11 B33","12 x 3 x 5 x 2 x 7",2520,12600
+"wbmplus","fekete et al 2010","D5 A10","12 x 8",96,96
+"wbmplus","wisser et al 2010a","D5 B13 A21 A11 B33","12 x 4 x 3 x 2 x 7",2016,10080
+"wbmplus","wisser et al 2010b","D5 A10 B13 A21 D1 A11","12 x 8 x 4 x 3 x 5 x 2",11520,57600
+"wbmplus","grogan et al 2022","A22 B13","4 x 4",16,16
+"vic","liang et al 1994",NA,"1",1,1
+"watergap","alcamo and henrichs 2002",NA,"1",1,1

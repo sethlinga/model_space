@@ -1,0 +1,1835 @@
+---
+title: "Assumption space"
+author: "Seth Nathaniel Linga"
+date: "`r Sys.Date()`"
+output:
+  pdf_document:
+    toc: true
+    number_sections: true
+  html_document:
+    toc: true
+---
+
+\newpage
+
+# Setup directory
+
+```{r setup, include = FALSE}
+project_dir <- "~/Library/CloudStorage/OneDrive-UniversityofBirmingham/dawn/uncertainty_space/space"
+setwd(project_dir)                                
+knitr::opts_knit$set(root.dir = project_dir)       
+knitr::opts_chunk$set(message = FALSE, warning = FALSE)
+```
+
+# Definitions
+
+```{r definitions}
+library(readxl)
+library(tidyverse)
+library(patchwork)
+library(ggtext)
+
+# Paths ------------------------------------------------------------------------
+path_xlsx     <- "data/matrix.xlsx"   
+path_datasets <- "data/datasets.xlsx"
+dir.create("figures", showWarnings = FALSE)
+
+# Theme ------------------------------------------------------------------------
+theme_SNL <- function(base_size = 8, void = FALSE) {
+  common <- theme(
+    legend.background    = element_rect(fill = "transparent", colour = NA),
+    legend.key           = element_rect(fill = "transparent", colour = NA),
+    legend.key.width     = unit(0.4, "cm"),
+    legend.key.height    = unit(0.4, "cm"),
+    legend.key.spacing.y = unit(0, "lines"),
+    legend.box.spacing   = unit(0, "pt"),
+    legend.title         = element_text(size = base_size + 1),
+    legend.text          = element_text(size = base_size + 1),
+    plot.title           = element_text(size = base_size),
+    plot.tag             = element_text(size = base_size + 3, face = "bold"))
+
+  if (void) return(theme_void(base_size = base_size) + common)
+
+  theme_bw(base_size = base_size) + common + theme(
+    panel.border     = element_blank(),                  # no box
+    axis.line        = element_line(linewidth = 0.3),    # x and y axis lines
+    panel.grid       = element_blank(),
+    strip.background = element_rect(fill = "white"),
+    strip.text       = element_text(size = base_size),
+    axis.title       = element_text(size = base_size + 1),
+    axis.text        = element_text(size = base_size, colour = "black"))
+}
+
+# Convert a font size in points to the units of geom_text
+pt <- function(size) size / .pt
+
+# Models -----------------------------------------------------------------------
+model_labels <- c("clm4.5" = "CLM4.5", "h08" = "H08", "lpjml" = "LPJmL",
+                  "matsiro" = "MATSIRO", "mpi-hm" = "MPI-HM",
+                  "pcr-globwb" = "PCR-GLOBWB", "vic" = "VIC",
+                  "watergap" = "WaterGAP", "wbmplus" = "WBMplus")
+model_levels <- unname(model_labels)  # display order
+model_colors <- setNames(scales::hue_pal()(length(model_levels)), model_levels)
+
+# Irrigation scheme
+model_scheme <- c("CLM4.5" = "SM", "H08" = "SM", "MATSIRO" = "SM",
+                  "MPI-HM" = "ET", "WaterGAP" = "ET",
+                  "LPJmL" = "Hybrid", "WBMplus" = "Hybrid", "VIC" = "Hybrid",
+                  "PCR-GLOBWB" = "Hybrid")  # PCR-GLOBWB moved from ET to SM
+scheme_levels <- c("SM", "ET", "Hybrid")
+
+# Display name of each model
+label_models <- function(x) {
+  out <- unname(model_labels[tolower(trimws(x))])
+  if (anyNA(out)) stop("Unknown model: ", paste(unique(x[is.na(out)]), collapse = ", "))
+  out
+}
+
+# Irrigation facets ------------------------------------------------------------
+facet_labels <- c(A = "<b>A:</b> Crop and land mngt",
+                  B = "<b>B:</b> Irrigation practices",
+                  C = "<b>C:</b> Soil moisture mngt",
+                  D = "<b>D:</b> Climate conditions",
+                  E = "<b>E:</b> Water availability")
+facet_colors <- setNames(c("#ED6A5A", "#F6992D", "#FFC800", "#7DBA60", "#38A3A5"),
+                         facet_labels)
+
+# Incompatibility criteria -----------------------------------------------------
+rng <- function(prefix, from, to) paste0(prefix, from:to)   # rng("A", 25, 27) -> A25 A26 A27
+
+# Criterion 1: framework compatibility (SM- vs ET-specific assumptions)
+scheme_SM <- c(rng("B", 5, 9), rng("C", 1, 4), rng("C", 6, 8), "C11")
+scheme_ET <- c("A35", "B4", "B13", "C9", "C10")
+
+# Criterion 2: alternative formulations of one decision node
+decision_nodes <- list(
+  "Onset of planting"            = rng("A", 25, 27),
+  "Planting-date optimisation"   = c("A30", "A31"),
+  "Planting window"              = c("A33", "A34"),
+  "Irrigation trigger"           = rng("B", 6, 9),
+  "Delivery efficiency"          = c("B22", "B23"),
+  "Estimation of efficiency"     = c("B26", "B27"),
+  "Irrigation efficiency, rice"  = c("B28", "B29"),
+  "Irrigated soil depth"         = c("C3", "C4"),
+  "Target soil moisture"         = rng("C", 6, 8),
+  "Calculation of IWR"           = rng("C", 9, 11),
+  "Standing water"               = rng("C", 14, 16),
+  "Water availability"           = c("E1", "E2"),
+  "Allocation without shortage"  = c("E8", "E9"),
+  "Allocation under shortage"    = c("E10", "E11")
+)
+
+# Criterion 3a: prescribed vs simulated (left set vs right set)
+crit_3a <- list(
+  list(c("A22"),
+       c("A6", "A7", rng("A", 12, 16), "A18", rng("A", 23, 31), "A33", "A34")),
+  list(rng("A", 19, 21), c("A8", "A18"))
+)
+
+# Criterion 3b: prerequisite dependency (excluded vs dependents)
+crit_3b <- list(list(c("B22"), rng("B", 24, 33)))
+
+# Readers ----------------------------------------------------------------------
+# "matrix" sheet: one row per study and assumption columns TRUE = 1; NA or 0 = FALSE
+read_matrix <- function() {
+  read_excel(path_xlsx, sheet = "matrix") %>%
+    mutate(model = label_models(model),
+           across(-c(model, type, study), ~ as.numeric(as.character(.x)) %in% 1))
+}
+
+# Assumption columns of the "matrix" sheet
+assumption_cols <- function(mat) setdiff(names(mat), c("model", "type", "study"))
+
+# Logical study x assumption matrix (rows named by study)
+usage_matrix <- function(mat, ids = assumption_cols(mat)) {
+  U <- as.matrix(mat[, ids])
+  rownames(U) <- mat$study
+  U
+}
+```
+
+# Main figures
+
+## Fig. 1: Garden of forking paths
+
+```{r fig1-garden}
+# Functions --------------------------------------------------------------------
+# Labelled brackets under groups of nodes.
+#   br    data frame with xmin, xmax, label
+#   y     height of the bracket; tick = length of the end and centre ticks
+geom_brackets <- function(br, y, tick = 0.15, size = pt(7)) {
+  br <- mutate(br, xmid = (xmin + xmax) / 2, y0 = y, y_up = y + tick,
+               y_dn = y - tick, y_lab = y - 2 * tick)
+  list(
+    geom_segment(data = br, aes(x = xmin, xend = xmax, y = y0, yend = y0), linewidth = 0.3),
+    geom_segment(data = br, aes(x = xmin, xend = xmin, y = y0, yend = y_up), linewidth = 0.3),
+    geom_segment(data = br, aes(x = xmax, xend = xmax, y = y0, yend = y_up), linewidth = 0.3),
+    geom_segment(data = br, aes(x = xmid, xend = xmid, y = y0, yend = y_dn), linewidth = 0.3),
+    geom_text(data = br, aes(x = xmid, y = y_lab, label = label),
+              vjust = 1, size = size, lineheight = 0.9)
+  )
+}
+
+# Callouts: a label above the plot joined to its target by a leader line.
+#   cl    data frame with x_tip, y_tip, x_lab, y_lab, label
+geom_callouts <- function(cl, size = pt(6.5)) {
+  list(
+    geom_segment(data = cl, aes(x = x_lab, xend = x_tip, y = y_lab - 0.06, yend = y_tip),
+                 linewidth = 0.25, colour = "grey30"),
+    geom_point(data = cl, aes(x = x_tip, y = y_tip), size = 0.5, colour = "grey30"),
+    geom_text(data = cl, aes(x = x_lab, y = y_lab, label = label),
+              vjust = 0, size = size, lineheight = 0.85)
+  )
+}
+
+# Layout -----------------------------------------------------------------------
+dx  <- 1.0                    # spacing between nodes within a group
+gap <- 1.6                    # spacing between adjacent groups
+x_s <- 1.0                    # x of the root (irrigation-scheme node)
+x0  <- 2.4                    # x of the first decision node
+off <- c(0, 0.55, -0.55)      # y of option k: spine, above, below
+
+groups <- c("Crop and\nland use", "Irrigation\npractices",
+            "Soil moisture\nmanagement", "Climate\nconditions", "Water\navailability")
+
+# One row per decision node
+#   scope    general, or ET- / SM-specific
+#   n_alt    number of options (mutually exclusive alternatives)
+#   selected option chosen by the published recipe (NA = null option, node bypassed)
+nodes <- tibble(
+  group    = rep(1:5, times = c(3, 3, 4, 2, 3)),
+  scope    = c(rep("shared", 6), "ET", "ET", "SM", "SM", rep("shared", 5)),
+  n_alt    = c(3, 2, 1,  2, 3, 2,  2, 1, 2, 3,  2, 1,  3, 2, 2),
+  selected = c(2, 1, 1,  1, 3, 1,  2, 1, NA, NA,  1, 1,  NA, 2, 1)
+) %>%
+  mutate(x = x0 + (row_number() - 1) * dx + (group - 1) * (gap - dx))
+
+scheme_labels <- c("ET-based", "SM-based", "Hybrid")   # spine, above, below
+scheme_sel    <- 1  # published recipe uses ET-based
+
+# Every option as a point
+points <- bind_rows(
+  tibble(x = x_s, k = 1:3, on_path = k == scheme_sel),
+  nodes %>%
+    uncount(n_alt, .id = "k") %>%
+    mutate(on_path = coalesce(k == selected, FALSE))
+) %>%
+  mutate(y = off[k])
+
+stems <- points %>%
+  group_by(x) %>%
+  summarise(ymin = min(y), ymax = max(y)) %>%
+  filter(ymin < ymax)
+
+# Published recipe; at bypassed nodes (null option) the line passes through
+# the spine circle, which stays unshaded
+path <- tibble(x = c(x_s, nodes$x),
+               y = off[c(scheme_sel, coalesce(nodes$selected, 1))])
+
+# Multiverse: random sample of possible recipes --------------------------------
+# Each draw picks a scheme, then at every accessible node either one option or
+# the null option. Bypassed nodes get no vertex, so lines join option to option.
+# Scheme gating is respected; other constraints are not (illustrative).
+set.seed(42)
+n_mv   <- 300
+p_null <- 0.25
+
+draw_recipe <- function(id) {
+  s  <- sample(1:3, 1)                                  # 1 = ET, 2 = SM, 3 = Hybrid
+  ok <- nodes$scope == "shared" | s == 3 |
+        (s == 1 & nodes$scope == "ET") | (s == 2 & nodes$scope == "SM")
+  sel <- if_else(ok & runif(nrow(nodes)) > p_null,
+                 map_int(nodes$n_alt, ~ sample.int(.x, 1)), NA_integer_)
+  tibble(id = id, x = c(x_s, nodes$x), sel = c(s, sel)) %>%
+    filter(!is.na(sel)) %>%
+    mutate(y = off[sel]) %>%
+    select(id, x, y)
+}
+multiverse <- map_dfr(seq_len(n_mv), draw_recipe)
+
+# Brackets and callouts --------------------------------------------------------
+brackets <- tibble(
+  label = c("Irrigation\nscheme", groups),
+  xmin  = c(x_s, tapply(nodes$x, nodes$group, min)) - 0.3,
+  xmax  = c(x_s, tapply(nodes$x, nodes$group, max)) + 0.3
+)
+
+x_alt <- nodes$x[10] + 0.45      # bracket beside a three-option node (change the index to move it)
+
+callouts <- tibble(
+  label = c("Root", "Decision node", "Option\n(assumption)",
+            "Alternative\noptions", "Null option"),
+  x_tip = c(x_s, nodes$x[2], nodes$x[4], x_alt, nodes$x[13]),
+  y_tip = c(off[2] + 0.08, 0.85, off[2] + 0.08, off[2], off[1] + 0.08),
+  x_lab = c(x_s, nodes$x[2], nodes$x[4], x_alt, nodes$x[13] + 0.5),
+  y_lab = c(1.55, 1.1, 1.1, 1.1, 1.55)
+)
+
+# Plot -------------------------------------------------------------------------
+col_sel   <- "#1F4E79"
+col_mv    <- "#8EC3E6"
+band_fill <- c(shared = "grey91", ET = "#F5E6D3", SM = "#DCEBDD")
+
+p <- ggplot() +
+  geom_rect(data = nodes, aes(xmin = x - 0.35, xmax = x + 0.35,
+                              ymin = -0.85, ymax = 0.85, fill = scope)) +
+  annotate("segment", x = x_s, xend = max(nodes$x), y = 0, yend = 0,
+           colour = "grey70", linewidth = 0.35) +
+  geom_segment(data = stems, aes(x = x, xend = x, y = ymin, yend = ymax),
+               colour = "grey70", linewidth = 0.35) +
+  geom_path(data = multiverse,
+            aes(x, y, group = id, colour = "Possible recipes"),
+            linewidth = 0.25, alpha = 0.12) +
+  geom_path(data = path, aes(x, y, colour = "Published recipe"),
+            linewidth = 0.9, lineend = "round") +
+  geom_point(data = points, aes(x, y), shape = 21, size = 2.4, stroke = 0.45,
+             fill   = if_else(points$on_path, col_sel, "white"),
+             colour = if_else(points$on_path, col_sel, "grey45")) +
+  # bracket marking mutually exclusive alternatives
+  annotate("segment", x = x_alt, xend = x_alt, y = off[3], yend = off[2],
+           linewidth = 0.3, colour = "grey30") +
+  annotate("segment", x = x_alt, xend = x_alt - 0.08, y = off[2:3], yend = off[2:3],
+           linewidth = 0.3, colour = "grey30") +
+  annotate("text", x = x_s - 0.25, y = off, label = scheme_labels,
+           hjust = 1, size = pt(7), fontface = "bold") +
+  geom_callouts(callouts) +
+  geom_brackets(brackets, y = -1.25) +
+  scale_fill_manual(values = band_fill, breaks = c("shared", "ET", "SM"),
+                    labels = c("General", "ET-specific", "SM-specific"),
+                    name = NULL) +
+  scale_colour_manual(values = c("Published recipe" = col_sel,
+                                 "Possible recipes" = col_mv),
+                      breaks = c("Published recipe", "Possible recipes"),
+                      name = NULL) +
+  guides(colour = guide_legend(override.aes = list(alpha = 1, linewidth = 0.8))) +
+  coord_fixed(xlim = c(-1.0, max(nodes$x) + 0.6), ylim = c(-2.3, 2.0),
+              expand = FALSE, clip = "off") +
+  theme_SNL(7, void = TRUE) +
+  theme(legend.position = "top", plot.margin = margin(2, 2, 2, 2, "mm"))
+
+xlim_fig <- c(-1.0, max(nodes$x) + 0.6)
+ylim_fig <- c(-2.3, 2.0)
+
+p
+w <- 6
+h <- w * diff(ylim_fig) / diff(xlim_fig) + 0.45   # + legend and margins
+ggsave("figures/1_paths.png", p, width = w, height = h, dpi = 600, bg = "white")
+```
+
+## Fig. 2: Assumptions shared across models (UpSet)
+
+```{r fig2-upset}
+library(ComplexUpset)
+
+# Functions --------------------------------------------------------------------
+# One row per model: TRUE if any of its studies uses the assumption
+model_matrix <- function(mat) {
+  mat %>%
+    group_by(model) %>%
+    summarise(across(all_of(assumption_cols(mat)), any), .groups = "drop")
+}
+
+# Named list: assumptions used by each model (input for UpSet plots)
+model_sets <- function(mat) {
+  M   <- model_matrix(mat)
+  ids <- assumption_cols(mat)
+  setNames(lapply(seq_len(nrow(M)), function(i) ids[unlist(M[i, ids])]), M$model)
+}
+
+# One set per model: assumptions used in any of its studies
+sets       <- model_sets(read_matrix())
+upset_data <- UpSetR::fromList(sets)  # binary model x assumption table
+
+# Black-and-white version (UpSetR, base graphics) ------------------------------
+p_bw <- UpSetR::upset(
+  upset_data,
+  nsets           = length(sets),
+  nintersects     = 40,                       # maximum intersections shown
+  order.by        = "degree",
+  decreasing      = FALSE,
+  sets.x.label    = "Total assumptions",
+  mainbar.y.label = "Intersection size",
+  text.scale      = 1.4)
+p_bw
+
+png("figures/2_upset_bw.png", width = 10, height = 7, units = "in", res = 600)
+print(p_bw)
+dev.off()
+
+# Colour version (ComplexUpset) ------------------------------------------------
+queries <- lapply(names(sets), function(m)
+  upset_query(set = m, color = model_colors[[m]], fill = model_colors[[m]]))
+
+no_grid <- theme(text = element_text(size = 12), panel.grid = element_blank())
+
+p <- ComplexUpset::upset(
+  upset_data,
+  intersect             = names(sets),
+  name                  = "Model combination",
+  queries               = queries,
+  min_size              = 0,
+  width_ratio           = 0.25,
+  sort_sets             = "descending",
+  sort_intersections    = "ascending",
+  sort_intersections_by = "degree",
+  stripes               = upset_stripes(colors = c("white", "white")),
+  matrix = intersection_matrix(
+    geom          = geom_point(size = 3),
+    outline_color = list(active = "transparent", inactive = "transparent")),
+  set_sizes             = upset_set_size() + labs(y = "Total assumptions"),
+  base_annotations      = list(
+    "Intersection size" = intersection_size() +
+      scale_y_continuous(expand = expansion(mult = c(0, 0.05)))),
+  themes = upset_modify_themes(list(
+    "intersections_matrix" = no_grid,
+    "Intersection size"    = no_grid + theme(axis.line.y  = element_line(linewidth = 0.3),
+                                             axis.ticks.y = element_line(linewidth = 0.3)),
+    "overall_sizes"        = no_grid + theme(axis.line.x  = element_line(linewidth = 0.3),
+                                             axis.ticks.x = element_line(linewidth = 0.3))))
+)
+
+p
+ggsave("figures/2_upset.png", p, width = 10, height = 6, dpi = 600, bg = "white")
+```
+
+## Fig. 3: Assumption space and its exploration
+
+```{r fig3-space}
+# Functions --------------------------------------------------------------------
+# "1st_order" sheet: symmetric 0/1 incompatibility matrix, zero diagonal
+read_incompatibility <- function() {
+  inc <- read_excel(path_xlsx, sheet = "1st_order")
+  m   <- sapply(inc[, -1], function(z) as.numeric(as.character(z)))
+  m[is.na(m)] <- 0
+  dimnames(m) <- list(trimws(as.character(inc[[1]])), trimws(colnames(inc)[-1]))
+  m <- ((m + t(m)) > 0) * 1
+  diag(m) <- 0
+  m
+}
+
+# Number of compatible configurations = independent sets of the
+# incompatibility graph. Counted per connected component (product), by
+# branching on the vertex v of highest degree, with memoisation:
+#   N(S) = N(S without v) + N(S without v and its neighbours)
+count_compatible <- function(inc_mat) {
+  memo  <- new.env()
+  count <- function(S) {
+    if (length(S) == 0) return(1)
+    key <- paste(sort(S), collapse = ",")
+    if (!is.null(memo[[key]])) return(memo[[key]])
+    sub <- inc_mat[S, S, drop = FALSE]
+    deg <- rowSums(sub)
+    res <- if (all(deg == 0)) 2^length(S) else {
+      v <- S[which.max(deg)]
+      count(setdiff(S, v)) + count(setdiff(S, c(v, S[sub[v, ] == 1])))
+    }
+    memo[[key]] <- res
+    res
+  }
+  g     <- igraph::graph_from_adjacency_matrix(inc_mat, mode = "undirected")
+  comps <- split(rownames(inc_mat), igraph::components(g)$membership)
+  prod(sapply(comps, count))
+}
+
+mat     <- read_matrix()
+inc_mat <- read_incompatibility()
+ids     <- rownames(inc_mat)
+U       <- usage_matrix(mat, ids)              # defensible models x assumptions
+meta    <- mat %>% select(model, study) %>% mutate(scheme = unname(model_scheme[model]))
+
+# a: interactions of order i ---------------------------------------------------
+# Feasible sets of i assumptions = cliques of size i in the compatibility
+# graph (i = 2: edges, i = 3: triangles)
+g_compat <- igraph::graph_from_adjacency_matrix(1 - inc_mat - diag(length(ids)),
+                                                mode = "undirected")
+interactions <- tibble(
+  i           = 2:3,
+  theoretical = choose(length(ids), i),
+  feasible    = c(igraph::ecount(g_compat),
+                  sum(igraph::count_triangles(g_compat)) / 3)
+) %>%
+  mutate(excluded = theoretical - feasible,
+         label = if_else(excluded == 0, "none removed",
+                         sprintf("-%s (%.1f%%)", scales::comma(excluded),
+                                 100 * excluded / theoretical)),
+         y = "")
+print(interactions)
+
+p_a <- ggplot(interactions, aes(y = y)) +
+  geom_segment(aes(x = feasible, xend = theoretical, yend = y),
+               colour = "grey70", linewidth = 0.8) +
+  geom_point(aes(x = theoretical, colour = "Theoretical"), size = 2.2) +
+  geom_point(aes(x = feasible, colour = "Feasible"), size = 2.2) +
+  geom_text(aes(x = theoretical, label = label), hjust = -0.2, size = pt(6.5),
+            colour = "grey30") +
+  facet_wrap(~ i, ncol = 1, scales = "free_x", strip.position = "left",
+             labeller = as_labeller(c(`2` = "Pair", `3` = "Triplet"))) +
+  scale_colour_manual(values = c(Theoretical = "#f05d5e", Feasible = "#0f7173"),
+                      name = NULL) +
+  scale_x_continuous(labels = scales::label_comma(),
+                     breaks = function(x) unique(round(scales::extended_breaks()(x))),  # integers only
+                     expand = expansion(mult = c(0.08, 0.6))) +
+  scale_y_discrete(expand = expansion(add = c(0.8, 0.4))) +
+  labs(x = "Number of interactions", y = NULL, tag = "a") +
+  theme_SNL(7) +
+  theme(axis.text.y = element_blank(), axis.ticks.y = element_blank(),
+        panel.border      = element_blank(),
+        axis.line.x       = element_line(linewidth = 0.3),
+        strip.background  = element_blank(),
+        strip.placement   = "outside",
+        strip.text.y.left = element_text(angle = 0, size = 7),
+        panel.spacing.y   = unit(4, "mm"),
+        legend.position   = "top")
+
+# b: size of the configuration spaces ------------------------------------------
+n_full       <- 2^length(ids)                                  # every on/off combination
+n_compatible <- count_compatible(inc_mat)                      # no incompatible pair
+n_published  <- n_distinct(apply(U, 1, paste, collapse = ""))  # used by studies
+
+# Label as plotmath, e.g. 2.5 %*% 10^30
+sci <- function(x) sprintf("%.1f %%*%% 10^%d", x / 10^floor(log10(x)), floor(log10(x)))
+
+spaces <- tibble(
+  space  = factor(c("Full factorial", "Compatible", "Published"),
+                  levels = c("Published", "Compatible", "Full factorial")),
+  log10n = log10(c(n_full, n_compatible, n_published)),
+  label  = c(sci(n_full), sci(n_compatible), as.character(n_published))
+)
+
+p_b <- ggplot(spaces, aes(log10n, space, fill = space)) +
+  geom_col(width = 0.8) +
+  geom_text(aes(label = label), hjust = -0.1, size = pt(6.5), parse = TRUE) +
+  scale_fill_manual(values = c("Full factorial" = "#C6DBEF", "Compatible" = "#6BAED6",
+                               "Published" = "#08306B"), guide = "none") +
+  scale_x_continuous(limits = c(0, 40), breaks = seq(0, 30, 10), expand = c(0, 0)) +
+  scale_y_discrete(expand = expansion(add = 0.5)) +
+  coord_cartesian(clip = "off") +
+  labs(x = expression("Number of configurations (" * log[10] * ")"), y = NULL, tag = "b") +
+  theme_SNL(7)
+
+# c: alternatives used and not considered, by model (node matrix) ---------------
+# An alternative counts for a model family if any of its studies uses it
+G <- sapply(split(seq_len(nrow(U)), mat$model),
+            function(i) colSums(U[i, , drop = FALSE]) > 0)     # ids x models
+
+# Alternatives of each decision node represented in each model family
+node_model <- imap_dfr(decision_nodes, function(v, node) {
+  map_dfr(colnames(G), function(m) {
+    if (!any(G[v, m])) return(NULL)                            # node not represented
+    tibble(node = node, model = m, id = v, used = G[v, m])
+  })
+})
+
+nm <- node_model %>%
+  mutate(node    = factor(node, levels = names(decision_nodes)),
+         id      = factor(id, levels = rev(unlist(decision_nodes))),
+         model   = factor(model, levels = model_levels),
+         facet   = factor(facet_labels[substr(as.character(id), 1, 1)], levels = facet_labels),
+         fillkey = if_else(used, as.character(facet), "none"),
+         status  = if_else(used, "Used", "Not considered"))
+
+p_c <- ggplot(nm, aes(model, id)) +
+  geom_point(aes(colour = facet, fill = fillkey, shape = status), size = 1.8, stroke = 0.5) +
+  scale_colour_manual(values = facet_colors, name = NULL,
+                      guide = guide_legend(order = 1, nrow = 2, override.aes = list(
+                        fill = unname(facet_colors[levels(droplevels(nm$facet))])))) +
+  scale_fill_manual(values = c(facet_colors, none = "white"), guide = "none") +
+  scale_shape_manual(values = c("Used" = 21, "Not considered" = 21),
+                     name = NULL,
+                     guide = guide_legend(order = 2, ncol = 1, override.aes = list(
+                       fill = c("white", "grey40"), colour = "grey40"))) +
+  scale_x_discrete(position = "top") +
+  scale_y_discrete(position = "left") +                       # IDs between node name and dots
+  facet_grid(node ~ ., scales = "free_y", space = "free_y", switch = "y") +
+  labs(x = NULL, y = NULL, tag = "c") +
+  theme_SNL(7) +
+  theme(panel.border = element_blank(), axis.ticks = element_blank(),
+        axis.text.x.top         = element_text(size = 6.5),
+        axis.ticks.x.top        = element_line(linewidth = 0.3, colour = "grey60"),
+        axis.ticks.length.x.top = unit(1, "mm"),
+        axis.text.y.left        = element_text(size = 7, colour = "grey45",
+                                               margin = margin(r = 2)),   # gap to the dots
+        strip.placement         = "outside",                 # node name left of the IDs
+        strip.background        = element_blank(),
+        strip.text.y.left       = element_text(angle = 0, hjust = 1, size = 7,
+                                               margin = margin(r = 3)),   # gap to the IDs
+        panel.spacing.y         = unit(0.6, "mm"),
+        panel.grid.major.y      = element_line(colour = "grey94", linewidth = 0.3),
+        legend.text             = element_markdown(size = 7),
+        legend.position         = "bottom",
+        legend.box              = "horizontal",              # the two legends side by side
+        legend.spacing.x        = unit(4, "mm"),             # gap between the two legends
+        legend.key.height       = unit(3, "mm"),             # compact rows
+        legend.key.width        = unit(3, "mm"),
+        legend.key.spacing.x    = unit(1.5, "mm"),
+        legend.margin           = margin(0, 0, 0, 0),
+        legend.box.spacing      = unit(1, "mm"))             # gap between panel and legend
+
+# d: admissible alternatives not considered, per defensible model ---------------
+# Conservative rules:
+#   - one point per defensible model (published study-model path), no pooling
+#   - only nodes the defensible model traverses
+#   - an unused alternative counts only if swapping it in (one node changed, rest of the path kept) gives a path without conflicts (criteria 1, 3a, 3b)
+inc_between <- inc_mat
+for (v in decision_nodes) inc_between[v, v] <- 0              # alternatives, not conflicts
+
+sm_ids <- intersect(scheme_SM, ids)
+et_ids <- intersect(scheme_ET, ids)
+dep_3b <- intersect(crit_3b[[1]][[2]], ids)
+
+# Incompatibility matrix admissible on one path (r = assumptions used)
+path_conflicts <- function(r, scheme) {
+  m <- inc_between
+  if (scheme == "Hybrid") { m[sm_ids, et_ids] <- 0; m[et_ids, sm_ids] <- 0 }
+  if (r["B23"])           { m["B22", dep_3b] <- 0;  m[dep_3b, "B22"] <- 0 }
+  m
+}
+is_coherent <- function(r, scheme) sum(path_conflicts(r, scheme)[r, r]) == 0
+
+dm_cons <- map_dfr(seq_len(nrow(U)), function(i) {
+  r   <- U[i, ]
+  sc  <- meta$scheme[i]
+  trv <- Filter(function(v) any(r[v]), decision_nodes)
+  if (length(trv) == 0) return(NULL)                           # no node traversed
+  admissible <- sum(map_int(trv, function(v) sum(map_lgl(v[!r[v]], function(a) {
+    r2 <- r
+    r2[v] <- FALSE                                             # drop the published choice
+    r2[a] <- TRUE                                              # swap in the alternative
+    is_coherent(r2, sc)
+  }))))
+  used <- sum(r[unlist(trv)])
+  tibble(model = meta$model[i], scheme = sc, study = meta$study[i],
+         config = paste(as.integer(r), collapse = ""),
+         used = used, unused_all = length(unlist(trv)) - used,
+         unused_admissible = admissible,
+         unexplored = admissible / (used + admissible))
+})
+
+dm_cons <- distinct(dm_cons, model, config, .keep_all = TRUE)   # one point per recipe
+
+cons_summary <- dm_cons %>%
+  summarise(defensible_models = n(),
+            pooled = sum(unused_admissible) / sum(used + unused_admissible),
+            pooled_all_alternatives = sum(unused_all) / sum(used + unused_all),
+            median = median(unexplored), min = min(unexplored), max = max(unexplored),
+            none_left = sum(unused_admissible == 0))
+print(cons_summary, width = Inf)
+
+ps <- mutate(dm_cons, model = factor(model, levels = rev(model_levels)))
+dm_sum <- ps %>%
+  summarise(lo = min(unexplored), hi = max(unexplored),
+            med = median(unexplored), n = n(), .by = model)
+
+p_d <- ggplot() +
+  geom_segment(data = dm_sum, aes(x = lo, xend = hi, y = model, yend = model),
+               colour = "grey80", linewidth = 1.6, lineend = "round") +
+  geom_point(data = ps, aes(unexplored, model, colour = model), size = 1.1, alpha = 0.65,
+             position = position_jitter(height = 0.12, width = 0, seed = 1)) +
+  geom_point(data = dm_sum, aes(med, model), shape = "|", size = 3.5, colour = "grey15") +
+  geom_text(data = dm_sum, aes(x = -0.13, y = model, label = paste0("n = ", n)),
+            hjust = 0, size = pt(6.5), colour = "grey45") +   # left, inside the panel
+  scale_colour_manual(values = model_colors, guide = "none") +
+  scale_x_continuous(limits = c(-0.14, 1), breaks = seq(0, 1, 0.25),
+                     labels = scales::percent, expand = c(0, 0)) +
+  labs(x = "Alternatives not considered", y = NULL, tag = "d") +
+  theme_SNL(7)
+
+# e: datasets used by models ---------------------------------------------------
+# One stacked bar per input: each segment is one dataset used by the models,
+# width = number of models using it; blue = most-used dataset, grey = the others
+row_labels <- c(crop_distribution     = "Crop distribution (A10)",
+                irrigated_area        = "Irrigated area (A11)",
+                cropping_intensity    = "Cropping intensity (A21)",
+                crop_calendar         = "Crop calendar (A22)",
+                crop_factor           = "Crop factor (B13)",
+                irrigation_type       = "Irrigation type (B20)",
+                irrigation_efficiency = "Irrigation efficiency (B33)",
+                evapotranspiration    = "Evapotranspiration (D1)",
+                effective_rainfall    = "Effective rainfall (D4)",
+                climate_forcing       = "Climate forcing (D5)")
+
+ds_labels <- c("Doll and Siebert 2002" = "Döll & Siebert 2002",
+               "Jagermeyr et al 2015"  = "Jägermeyr et al. 2015")
+
+raw <- read_excel(path_xlsx, sheet = "datasets") %>%
+  mutate(across(everything(), as.character), model = label_models(model))
+n_models <- n_distinct(raw$model)
+
+# Dataset names are harmonised in the sheet
+ds_used <- raw %>%
+  select(model, any_of(names(row_labels))) %>%
+  pivot_longer(-model, names_to = "variable", values_to = "ds", values_drop_na = TRUE) %>%
+  separate_rows(ds, sep = ",") %>%
+  mutate(ds = str_trim(ds)) %>%
+  filter(ds != "") %>%
+  distinct(model, variable, ds)
+
+# Segments: datasets ordered by number of models, most used first
+ds_seg <- ds_used %>%
+  count(variable, ds, name = "k") %>%
+  arrange(variable, desc(k), ds) %>%
+  mutate(dominant = row_number() == 1,
+         xmax = cumsum(k), xmin = xmax - k, .by = variable) %>%
+  mutate(ds    = dplyr::recode(ds, !!!ds_labels),
+         label = factor(row_labels[variable], levels = rev(row_labels)),
+         y     = as.numeric(label))
+
+# One row per input: datasets used, most-used dataset and its number of models
+ds_row <- ds_seg %>%
+  summarise(n_ds = n(), total = max(xmax), top = ds[dominant], k = k[dominant],
+            y = first(y), label = first(label), .by = variable)
+print(ds_row)
+
+col_used <- "#2b6cc4"
+
+p_e <- ggplot(ds_seg) +
+  geom_rect(aes(xmin = xmin, xmax = xmax, ymin = y - 0.2, ymax = y + 0.2,
+                fill = if_else(dominant, "Most used", "Others")),
+            colour = "white", linewidth = 0.3) +                       # white lines separate datasets
+  geom_text(data = ds_row, aes(x = 0, y = y + 0.22, label = paste0(top, " ", k, "/", n_models)),
+            hjust = 0, vjust = 0, size = pt(6), colour = col_used) +   # most-used dataset, above bar
+  geom_text(data = ds_row, aes(x = total + 0.3, y = y, label = n_ds),
+            hjust = 0, size = pt(6.5), colour = "grey35") +            # datasets used, right of bar
+  scale_fill_manual(values = c("Most used" = col_used, "Others" = "grey75"), name = NULL) +
+  scale_x_continuous(limits = c(0, max(ds_row$total) + 2), expand = c(0, 0)) +
+  scale_y_continuous(breaks = ds_row$y, labels = as.character(ds_row$label),
+                     expand = expansion(add = c(0.5, 0.8))) +
+  labs(x = "Models using each dataset", y = NULL, tag = "e") +
+  theme_SNL(7) +
+  theme(panel.border           = element_blank(),
+        axis.line.x            = element_line(linewidth = 0.3),
+        axis.ticks.y           = element_blank(),
+        legend.position        = "inside",
+        legend.position.inside = c(0.99, 0.65),   # right side
+        legend.justification   = c(1, 0.5),
+        legend.direction       = "vertical",
+        legend.key.size        = unit(2.5, "mm"),
+        legend.text            = element_text(size = 6.5))
+
+# Assemble ---------------------------------------------------------------------
+# Rows a|b and d|e are wrapped so they ignore the wide label margin of panel c
+top_row    <- wrap_elements(full = free(p_a) | free(p_b))
+bottom_row <- wrap_elements(full = free(p_d) | free(p_e))
+p <- top_row / p_c / bottom_row + plot_layout(heights = c(0.85, 2, 1.2))
+
+p
+ggsave("figures/3_assumption_space.png", p, width = 6.5, height = 9, dpi = 600, bg = "white")
+```
+
+# Supplementary figures
+
+## Fig. S1: Assumptions used by each model
+
+```{r figS1-assumptions}
+# ---- Functions --------------------------------------------------------------
+# One row per model: TRUE if any of its studies uses the assumption
+model_matrix <- function(mat) {
+  mat %>%
+    group_by(model) %>%
+    summarise(across(all_of(assumption_cols(mat)), any), .groups = "drop")
+}
+
+# Order assumption IDs
+sort_ids <- function(ids) ids[order(substr(ids, 1, 1), parse_number(ids))]
+
+M   <- model_matrix(read_matrix())             # models x assumptions (TRUE/FALSE)
+ids <- sort_ids(setdiff(names(M), "model"))
+half <- ids[seq_len(ceiling(length(ids) / 2))]
+
+usage <- M %>%
+  pivot_longer(-model, names_to = "assumption", values_to = "used") %>%
+  mutate(panel      = if_else(assumption %in% half, "1", "2"),   # split into two columns
+         facet      = factor(facet_labels[substr(assumption, 1, 1)], levels = facet_labels),
+         assumption = factor(assumption, levels = rev(ids)),
+         model      = factor(model, levels = model_levels))
+
+# a: number of assumptions per model and facet ---------------------------------
+counts <- usage %>%
+  filter(used) %>%
+  count(model, facet) %>%
+  mutate(model = fct_reorder(model, n, .fun = sum))
+
+p_a <- ggplot(counts, aes(n, model, fill = facet)) +
+  geom_col(width = 0.8, position = position_stack(reverse = TRUE)) +
+  scale_fill_manual(values = facet_colors, name = NULL) +
+  scale_x_continuous(expand = c(0, 0)) +
+  labs(x = "Number of assumptions", y = NULL, tag = "a") +
+  theme_SNL(11) +
+  theme(legend.position = "top", legend.text = element_markdown(size = 10.5))
+
+# b: model x assumption matrix -------------------------------------------------
+p_b <- ggplot(usage, aes(model, assumption, fill = used)) +
+  geom_tile(colour = "grey85", linewidth = 0.25) +
+  scale_fill_manual(values = c("FALSE" = "white", "TRUE" = "black"), guide = "none") +
+  scale_x_discrete(position = "top", guide = guide_axis(n.dodge = 2)) +
+  facet_wrap(~ panel, ncol = 2, scales = "free_y") +
+  labs(x = NULL, y = "Assumption", tag = "b") +
+  theme_SNL(12) +
+  theme(strip.background = element_blank(), strip.text = element_blank(),
+        panel.spacing = unit(0.8, "cm"))
+
+p <- p_a / p_b + plot_layout(heights = c(1.4, 8))
+
+p
+ggsave("figures/s1_assumptions.png", p, width = 10, height = 14, dpi = 600, bg = "white")
+```
+
+## Fig. S2: Similarity of models (Jaccard)
+
+```{r figS2-jaccard}
+# Functions --------------------------------------------------------------------
+# One row per model: TRUE if any of its studies uses the assumption
+model_matrix <- function(mat) {
+  mat %>%
+    group_by(model) %>%
+    summarise(across(all_of(assumption_cols(mat)), any), .groups = "drop")
+}
+
+M <- model_matrix(read_matrix())
+X <- as.matrix(select(M, -model)) * 1 # 0/1 models x assumptions
+rownames(X) <- M$model
+
+# Jaccard similarity = shared assumptions / assumptions used by either model
+jaccard <- 1 - as.matrix(proxy::dist(X, method = "Jaccard"))
+
+plot_df <- as_tibble(jaccard, rownames = "model_row") %>%
+  pivot_longer(-model_row, names_to = "model_col", values_to = "similarity")
+
+p <- ggplot(plot_df, aes(model_col, model_row, fill = similarity)) +
+  geom_tile(colour = "white", linewidth = 0.3) +
+  scale_fill_distiller(palette = "Blues", direction = 1, limits = c(0, 1),
+                       name = "Jaccard\nsimilarity") +
+  scale_x_discrete(guide = guide_axis(n.dodge = 2)) +
+  coord_equal() +
+  labs(x = NULL, y = NULL) +
+  theme_SNL(12)
+
+p
+ggsave("figures/s2_jaccard.png", p, width = 6, height = 5, dpi = 600, bg = "white")
+```
+
+## Fig. S3: Co-occurrence of assumptions across studies
+
+```{r figS3-cooccurrence}
+library(arules)
+
+# Functions -------------------------------------------------------------------
+# Order assumption IDs
+sort_ids <- function(ids) ids[order(substr(ids, 1, 1), parse_number(ids))]
+
+# Settings ---------------------------------------------------------------------
+min_studies   <- 3                  # minimum support, in studies
+table_mode    <- "top"              # "top": top_n most shared (ties kept); "cutoff": >= majority_frac
+top_n         <- 20
+majority_frac <- 0.5
+sens_fracs    <- c(0.4, 0.5, 0.6)   # cut-offs for the sensitivity check
+upset_min_k   <- 2                  # 2 = include pairs; 3 = triples and larger
+
+# Study x assumption matrix ----------------------------------------------------
+mat <- read_matrix()
+ids <- assumption_cols(mat)
+
+# One row per study (duplicate rows collapsed: used if used in any row)
+study_df <- mat %>%
+  group_by(study) %>%
+  summarise(model = first(model), across(all_of(ids), any), .groups = "drop")
+
+B <- usage_matrix(study_df, ids)
+N <- nrow(B)
+cat("Studies:", N, " Models:", n_distinct(study_df$model), " Assumptions:", ncol(B), "\n")
+
+# Closed frequent itemsets -----------------------------------------------------
+# maxtime = 0 disables apriori's 5 s limit, which can truncate the search
+closed <- apriori(as(B, "transactions"),
+                  parameter = list(target = "closed frequent itemsets",
+                                   supp = min_studies / N, minlen = 2,
+                                   maxlen = ncol(B), maxtime = 0),
+                  control = list(verbose = FALSE))
+item_list <- as(items(closed), "list")
+
+# Studies that use every assumption in `its`
+has_all <- function(its) rowSums(B[, its, drop = FALSE]) == length(its)
+
+res <- tibble(
+  combination = map_chr(item_list, paste, collapse = ", "),
+  k           = lengths(item_list),
+  n_studies   = map_int(item_list, ~ sum(has_all(.x))),
+  n_models    = map_int(item_list, ~ n_distinct(study_df$model[has_all(.x)])),
+  maximal     = is.maximal(closed)
+) %>%
+  mutate(pct_studies = round(100 * n_studies / N)) %>%
+  arrange(desc(n_studies), desc(k))
+
+stopifnot(all(sort(res$n_studies) == sort(round(quality(closed)$support * N))))
+cat("Closed combinations:", nrow(res), " Maximal:", sum(res$maximal), "\n")
+
+# Pairwise association beyond prevalence ---------------------------------------
+# Separates "frequent because each assumption is common" from "used together more often than chance"
+prev  <- colSums(B)
+pairs <- res %>%
+  filter(k == 2) %>%
+  separate(combination, into = c("a", "b"), sep = ", ", remove = FALSE) %>%
+  mutate(expected = prev[a] * prev[b] / N,
+         lift     = n_studies / expected,
+         p_fisher = map2_dbl(a, b, ~ fisher.test(
+           table(factor(B[, .x], c(FALSE, TRUE)), factor(B[, .y], c(FALSE, TRUE))),
+           alternative = "greater")$p.value),
+         p_adj    = p.adjust(p_fisher, method = "BH")) %>%
+  arrange(p_adj)
+print(select(pairs, combination, n_studies, expected, lift, p_adj), n = Inf)
+
+# Sensitivity to the cut-off ---------------------------------------------------
+sensitivity <- map_dfr(sens_fracs, function(f) {
+  sel <- filter(res, n_studies >= ceiling(f * N))
+  tibble(cutoff_pct     = 100 * f,
+         min_studies    = ceiling(f * N),
+         n_combinations = nrow(sel),
+         n_pairs        = sum(sel$k == 2),
+         n_triples_plus = sum(sel$k >= 3),
+         assumptions    = paste(sort(unique(unlist(strsplit(sel$combination, ", ")))),
+                                collapse = ", "))
+})
+print(sensitivity, n = Inf)
+
+# Realised assumption profiles -------------------------------------------------
+n_profiles <- n_distinct(apply(B, 1, paste, collapse = ""))
+cat("Distinct assumption profiles realised:", n_profiles, "of", N, "studies\n")
+
+# UpSet-style plot -------------------------------------------------------------
+top <- filter(res, k >= upset_min_k)
+top <- if (table_mode == "cutoff") {
+  filter(top, n_studies >= ceiling(majority_frac * N))
+} else {
+  filter(top, n_studies >= top$n_studies[min(top_n, nrow(top))])   # keep ties
+}
+top <- mutate(top, id = factor(row_number()))
+
+long <- top %>% mutate(item = strsplit(combination, ", ")) %>% unnest(item)
+y_lev <- rev(sort_ids(unique(long$item)))
+long  <- mutate(long, y = match(item, y_lev))
+
+dots    <- expand_grid(id = top$id, y = seq_along(y_lev))
+segs    <- long %>% summarise(ymin = min(y), ymax = max(y), .by = id)
+stripes <- tibble(y = seq(1, length(y_lev), by = 2))
+
+p_bar <- ggplot(top, aes(id, n_studies)) +
+  geom_col(width = 0.6, fill = "black") +
+  geom_text(aes(label = n_studies), vjust = -0.4, size = 2) +
+  scale_y_continuous(expand = expansion(mult = c(0, 0.12))) +
+  labs(x = NULL, y = paste0("Studies sharing\ncombination (of ", N, ")")) +
+  theme_SNL(7) +
+  theme(axis.text.x = element_blank(), axis.ticks.x = element_blank())
+
+p_mat <- ggplot() +
+  geom_rect(data = stripes, aes(xmin = -Inf, xmax = Inf, ymin = y - 0.5, ymax = y + 0.5),
+            fill = "grey95") +
+  geom_point(data = dots, aes(id, y), colour = "grey85", size = 1.4) +
+  geom_segment(data = segs, aes(x = id, xend = id, y = ymin, yend = ymax), linewidth = 0.4) +
+  geom_point(data = long, aes(id, y), size = 1.8) +
+  scale_x_discrete(labels = setNames(as.character(top$k), top$id)) +
+  scale_y_continuous(breaks = seq_along(y_lev), labels = y_lev,
+                     expand = expansion(add = 0.5)) +
+  labs(x = "Number of assumptions in combination", y = NULL) +
+  theme_SNL(7) +
+  theme(panel.border = element_blank(), axis.ticks = element_blank())
+
+p <- p_bar / p_mat + plot_layout(heights = c(1, 1.35))
+
+p
+ggsave("figures/s3_cooccurrence.png", p, width = 180, height = 80, units = "mm",
+       dpi = 600, bg = "white")
+
+# Export -----------------------------------------------------------------------
+writexl::write_xlsx(
+  list(S1_closed_combinations = res,
+       pair_association       = pairs,
+       cutoff_sensitivity     = sensitivity,
+       summary = tibble(studies = N, models = n_distinct(study_df$model),
+                        assumptions = ncol(B), min_support_studies = min_studies,
+                        closed_combinations = nrow(res),
+                        maximal_combinations = sum(res$maximal),
+                        distinct_profiles = n_profiles)),
+  "data/assumption_cooccurrence.xlsx")
+```
+
+## Fig. S4: Garden of forking paths (empirical, one line per study)
+
+```{r figS4-garden}
+# Functions --------------------------------------------------------------------
+# "1st_order" sheet: symmetric 0/1 incompatibility matrix, zero diagonal
+read_incompatibility <- function() {
+  inc <- read_excel(path_xlsx, sheet = "1st_order")
+  m   <- sapply(inc[, -1], function(z) as.numeric(as.character(z)))
+  m[is.na(m)] <- 0
+  dimnames(m) <- list(trimws(as.character(inc[[1]])), trimws(colnames(inc)[-1]))
+  m <- ((m + t(m)) > 0) * 1
+  diag(m) <- 0
+  m
+}
+
+# Order-free key of an assumption pair ("A1 B2" for both A1-B2 and B2-A1)
+pair_key <- function(a, b) if_else(a < b, paste(a, b), paste(b, a))
+
+# All pairs covered by the criteria, in order of priority (1, 2, 3a, 3b)
+criterion_pairs <- function() {
+  cross <- function(a, b, crit) expand_grid(a = a, b = b) %>% mutate(criterion = crit)
+  bind_rows(
+    cross(scheme_SM, scheme_ET, "1"),
+    map_dfr(decision_nodes, ~ tibble(a = combn(.x, 2)[1, ], b = combn(.x, 2)[2, ])) %>%
+      mutate(criterion = "2"),
+    map_dfr(crit_3a, ~ cross(.x[[1]], .x[[2]], "3a")),
+    map_dfr(crit_3b, ~ cross(.x[[1]], .x[[2]], "3b"))
+  ) %>%
+    mutate(key = pair_key(a, b))
+}
+
+# Incompatible pairs coded in the "1st_order" sheet (one row per pair)
+coded_pairs <- function(inc_mat) {
+  idx <- which(inc_mat == 1 & upper.tri(inc_mat), arr.ind = TRUE)
+  tibble(a = rownames(inc_mat)[idx[, 1]], b = colnames(inc_mat)[idx[, 2]]) %>%
+    mutate(key = pair_key(a, b))
+}
+
+# Labelled brackets under groups of nodes.
+#   br    data frame with xmin, xmax, label
+#   y     height of the bracket; tick = length of the end and centre ticks
+geom_brackets <- function(br, y, tick = 0.15, size = pt(7)) {
+  br <- mutate(br, xmid = (xmin + xmax) / 2, y0 = y, y_up = y + tick,
+               y_dn = y - tick, y_lab = y - 2 * tick)
+  list(
+    geom_segment(data = br, aes(x = xmin, xend = xmax, y = y0, yend = y0), linewidth = 0.3),
+    geom_segment(data = br, aes(x = xmin, xend = xmin, y = y0, yend = y_up), linewidth = 0.3),
+    geom_segment(data = br, aes(x = xmax, xend = xmax, y = y0, yend = y_up), linewidth = 0.3),
+    geom_segment(data = br, aes(x = xmid, xend = xmid, y = y0, yend = y_dn), linewidth = 0.3),
+    geom_text(data = br, aes(x = xmid, y = y_lab, label = label),
+              vjust = 1, size = size, lineheight = 0.9)
+  )
+}
+
+mat     <- read_matrix() %>% mutate(scheme = unname(model_scheme[model]))
+inc_mat <- read_incompatibility()
+
+# Check the coded incompatibilities against the criteria -----------------------
+table_pairs <- criterion_pairs()
+coded       <- coded_pairs(inc_mat)
+unexplained <- setdiff(coded$key, table_pairs$key)
+not_coded   <- setdiff(table_pairs$key, coded$key)
+if (length(unexplained)) message("Coded in 1st_order but not in the table: ",
+                                 paste(unexplained, collapse = ", "))
+if (length(not_coded))   message("In the table but not coded in 1st_order: ",
+                                 paste(not_coded, collapse = ", "))
+
+# Nodes and alternatives -------------------------------------------------------
+lv        <- c(0, 1, -1, 2, -2) * 0.8                         # y of alternative k
+scheme_dy <- c(SM = lv[2], ET = lv[1], Hybrid = lv[3])        # first node
+node_of   <- setNames(rep(names(decision_nodes), lengths(decision_nodes)),
+                      unlist(decision_nodes))
+
+# One row per assumption; alternatives of one node share x and are stacked
+alt <- read_excel(path_xlsx, sheet = "alternative") %>%
+  transmute(id = trimws(id), order = row_number()) %>%
+  mutate(facet = substr(id, 1, 1),
+         scope = case_when(id %in% scheme_ET ~ "ET",
+                           id %in% scheme_SM ~ "SM",
+                           TRUE              ~ "shared"),
+         key   = coalesce(unname(node_of[id]), id)) %>%
+  mutate(first = min(order), .by = key) %>%                   # node sits at its first assumption
+  arrange(first, order) %>%
+  mutate(node = match(key, unique(key))) %>%
+  mutate(k = row_number(), .by = node) %>%
+  mutate(dy = lv[k],
+         x  = 1.6 + (node - 1) + (match(facet, LETTERS[1:5]) - 1) * 0.6)   # wider gap between facets
+stopifnot(max(alt$k) <= length(lv))
+
+# Model rows and study paths ---------------------------------------------------
+models <- mat %>%
+  count(model, scheme) %>%
+  arrange(match(scheme, scheme_levels), match(model, model_levels)) %>%
+  mutate(y0    = -5.2 - (row_number() - 1) * 4.6,
+         label = paste0(model, "\n(", scheme, ", n = ", n, ")"))
+
+use_long <- as_tibble(usage_matrix(mat, alt$id)) %>%
+  mutate(sid = row_number(), model = mat$model) %>%
+  pivot_longer(-c(sid, model), names_to = "id", values_to = "u")
+
+# Share of each model's studies using each assumption (NA = never used)
+node_fill <- use_long %>%
+  summarise(f = na_if(mean(u), 0), .by = c(model, id)) %>%
+  left_join(select(alt, id, x, dy), by = "id") %>%
+  left_join(select(models, model, y0), by = "model") %>%
+  mutate(y = y0 + dy)
+
+# Path of each study: at each node, the first alternative it uses (else spine);
+# studies of one model are offset slightly so their lines stay visible
+jitter <- mat %>%
+  transmute(sid = row_number(), model) %>%
+  mutate(j = if (n() > 1) seq(-0.12, 0.12, length.out = n()) else 0, .by = model)
+
+paths <- use_long %>%
+  left_join(select(alt, id, node, x, dy), by = "id") %>%
+  summarise(dy = if (any(u)) dy[u][1] else 0, .by = c(sid, model, node, x)) %>%
+  bind_rows(mat %>% transmute(sid = row_number(), model, node = 0, x = 0,
+                              dy = unname(scheme_dy[scheme]))) %>%
+  left_join(select(jitter, sid, j), by = "sid") %>%
+  left_join(select(models, model, y0), by = "model") %>%
+  mutate(y = y0 + dy + j) %>%
+  arrange(sid, x)
+
+# Garden drawn in the top row and in every model row ---------------------------
+rows_y <- c(0, models$y0)
+
+tiles  <- alt %>% filter(scope != "shared") %>% select(x, dy, scope) %>%
+  expand_grid(y0 = rows_y) %>% mutate(y = y0 + dy)
+stems  <- alt %>% summarise(lo = min(dy), hi = max(dy), n = n(), .by = x) %>%
+  filter(n > 1) %>% expand_grid(y0 = rows_y)
+spines <- tibble(y = rows_y, xend = max(alt$x))
+scheme_pts <- expand_grid(y0 = rows_y, dy = unname(scheme_dy))
+
+# Arcs: criteria 3a and 3b, coded pairs only, one arc per node pair ------------
+arc_base <- max(lv) + 0.5
+tt       <- seq(0, pi, length.out = 40)                       # points along each arc
+
+arcs <- coded %>%
+  inner_join(table_pairs %>% filter(criterion %in% c("3a", "3b")) %>%
+               distinct(key, criterion), by = "key") %>%
+  left_join(select(alt, a = id, na = node, xa = x), by = "a") %>%
+  left_join(select(alt, b = id, nb = node, xb = x), by = "b") %>%
+  filter(na != nb) %>%
+  distinct(criterion, x1 = pmin(xa, xb), x2 = pmax(xa, xb)) %>%
+  mutate(pair = row_number(), w = x2 - x1) %>%
+  expand_grid(t = tt) %>%
+  mutate(x = x1 + w / 2 * (1 - cos(t)),                       # semicircle-like arc
+         y = arc_base + 0.55 * sqrt(w) * sin(t))
+
+# Facet brackets ---------------------------------------------------------------
+facet_names <- c(A = "Crop and\nland use", B = "Irrigation\npractices",
+                 C = "Soil moisture\nmanagement", D = "Climate\nconditions",
+                 E = "Water\navailability")
+yb <- min(models$y0) - 2.4
+br <- alt %>%
+  summarise(xmin = min(x) - 0.4, xmax = max(x) + 0.4, .by = facet) %>%
+  mutate(label = facet_names[facet])
+
+# Colours ----------------------------------------------------------------------
+col_sel   <- "#1F4E79"                                        # study paths
+col_3a    <- "#B2182B"                                        # criterion 3a arcs
+col_3b    <- "#7B3294"                                        # criterion 3b arcs
+band_fill <- c(ET = "#F5E6D3", SM = "#DCEBDD")                # criterion 1 tiles
+
+# Legend: one centred row drawn above the arcs --------------------------------
+fig_w     <- 13                                               # figure width (in), used in ggsave
+fig_h     <- 9.5
+xlim_plot <- c(-7, max(alt$x) + 0.8)
+
+# Width of a 7 pt text string in data units (to centre the legend row)
+mm_per_unit <- (fig_w * 25.4 - 6) / diff(xlim_plot)
+txt_w <- function(s) {
+  g <- grid::textGrob(s, gp = grid::gpar(fontsize = 7))
+  grid::convertWidth(grid::grobWidth(g), "mm", valueOnly = TRUE) / mm_per_unit
+}
+
+y_arc_top <- arc_base + 0.55 * sqrt(max(arcs$w))
+sep       <- 2.2                                             # gap between legend items
+
+key <- tibble(
+  type  = c("path", "tile_ET", "tile_SM", "stem", "arc3a", "arc3b"),   # left to right
+  label = c("Path of one study",
+            "ET-specific (criterion 1)", "SM-specific (criterion 1)",
+            "Alternative formulations (criterion 2)",
+            "Prescribed vs simulated (criterion 3a)",
+            "Prerequisite dependency (criterion 3b)"),
+  sw    = c(1.6, 0.8, 0.8, 0.6, 1.6, 1.6)                     # width of each symbol
+) %>%
+  mutate(y = y_arc_top + 3.4,                                # one row for all six keys
+         w = sw + 0.4 + map_dbl(label, txt_w),                # symbol + gap + text
+         x = mean(xlim_plot) - (sum(w) + sep * (n() - 1)) / 2 +
+           c(0, cumsum(w + sep)[-n()]))                       # centre the row
+
+# Colour bar sits below the legend row, above the arcs
+ylim_plot <- c(yb - 2.2, max(key$y) + 0.8)
+y_bar     <- y_arc_top + 1.6                                  # centre of the colour bar
+y_bar_npc <- (y_bar - ylim_plot[1]) / diff(ylim_plot)          # same position, 0-1 of panel height
+
+key_tiles <- filter(key, startsWith(type, "tile")) %>%
+  mutate(fill = band_fill[sub("tile_", "", type)])
+key_stem  <- filter(key, type == "stem")
+key_path  <- filter(key, type == "path")
+key_arcs  <- filter(key, type %in% c("arc3a", "arc3b")) %>%
+  expand_grid(t = tt) %>%
+  mutate(ax = x + 0.8 - 0.8 * cos(t), ay = y - 0.35 + 0.7 * sin(t))
+
+# Plot -------------------------------------------------------------------------
+p <- ggplot() +
+  # garden: criterion-1 tiles, spines, criterion-2 stems, scheme stem
+  geom_tile(data = tiles, aes(x, y), width = 0.84, height = 0.8,
+            fill = band_fill[tiles$scope]) +
+  geom_segment(data = spines, aes(x = 0, xend = xend, y = y, yend = y),
+               colour = "grey65", linewidth = 0.25) +
+  geom_segment(data = stems, aes(x = x, xend = x, y = y0 + lo, yend = y0 + hi),
+               colour = "grey65", linewidth = 0.25) +
+  geom_segment(data = spines, aes(x = 0, xend = 0, y = y + lv[3], yend = y + lv[2]),
+               colour = "grey65", linewidth = 0.25) +
+  # criteria 3a (solid) and 3b (dashed)
+  geom_path(data = filter(arcs, criterion == "3a"), aes(x, y, group = pair),
+            colour = col_3a, linewidth = 0.3, alpha = 0.6) +
+  geom_path(data = filter(arcs, criterion == "3b"), aes(x, y, group = pair),
+            colour = col_3b, linewidth = 0.3, alpha = 0.8, linetype = "22") +
+  # top row: labelled nodes and schemes
+  geom_point(data = alt, aes(x, dy), shape = 21, size = 3.6, stroke = 0.3,
+             fill = "white", colour = "grey45") +
+  geom_text(data = alt, aes(x, dy, label = id), size = pt(3.5)) +
+  geom_point(data = tibble(y = scheme_dy), aes(x = 0, y = y), shape = 21, size = 3.6,
+             stroke = 0.3, fill = "white", colour = "grey45") +
+  annotate("text", x = -0.6, y = scheme_dy, label = c("SM-based", "ET-based", "Hybrid"),
+           hjust = 1, size = pt(8), fontface = "bold") +
+  # model rows: study paths, scheme nodes, assumption nodes, labels
+  geom_path(data = paths, aes(x, y, group = sid),
+            colour = col_sel, linewidth = 0.25, alpha = 0.55) +
+  geom_point(data = scheme_pts, aes(x = 0, y = y0 + dy), shape = 21, size = 1.5,
+             stroke = 0.3, fill = "white", colour = "grey45") +
+  geom_point(data = models, aes(x = 0, y = y0 + scheme_dy[scheme]), shape = 21,
+             size = 1.5, stroke = 0.3, fill = col_sel, colour = col_sel) +
+  geom_point(data = node_fill, aes(x, y, fill = f), shape = 21, size = 1.5,
+             stroke = 0.3, colour = "grey40") +
+  geom_text(data = models, aes(x = -1.2, y = y0, label = label),
+            hjust = 1, size = pt(8), lineheight = 0.9) +
+  geom_brackets(br, y = yb, tick = 0.3, size = pt(8)) +
+  # legend symbols
+  geom_rect(data = key_tiles, aes(xmin = x, xmax = x + sw, ymin = y - 0.4, ymax = y + 0.4),
+            fill = key_tiles$fill) +
+  geom_segment(data = key_stem, aes(x = x + 0.3, xend = x + 0.3, y = y - 0.4, yend = y + 0.4),
+               colour = "grey65", linewidth = 0.25) +
+  geom_point(data = expand_grid(key_stem, d = c(-0.4, 0.4)), aes(x = x + 0.3, y = y + d),
+             shape = 21, size = 1.3, stroke = 0.3, fill = "white", colour = "grey45") +
+  geom_segment(data = key_path, aes(x = x, xend = x + sw, y = y, yend = y),
+               colour = col_sel, linewidth = 0.5) +
+  geom_path(data = filter(key_arcs, type == "arc3a"), aes(ax, ay),
+            colour = col_3a, linewidth = 0.4) +
+  geom_path(data = filter(key_arcs, type == "arc3b"), aes(ax, ay),
+            colour = col_3b, linewidth = 0.4, linetype = "22") +
+  # legend labels
+  geom_text(data = key, aes(x = x + sw + 0.4, y = y, label = label),
+            hjust = 0, size = pt(8)) +
+  # share of studies: the only ggplot legend (colour bar, below the legend row)
+  scale_fill_gradient(low = "#DEEBF7", high = "#08306B", limits = c(0, 1),
+                      na.value = "white", breaks = c(0.25, 0.5, 0.75, 1),
+                      name = "Share of the model's studies using the assumption",
+                      guide = guide_colourbar(direction = "horizontal",
+                                              barwidth = unit(40, "mm"),
+                                              barheight = unit(2.5, "mm"),
+                                              title.position = "left",
+                                              title.vjust = 0.9)) +
+  coord_fixed(xlim = xlim_plot, ylim = ylim_plot,
+              expand = FALSE, clip = "off") +
+  theme_SNL(8, void = TRUE) +
+  theme(legend.position        = "inside",                   # place the colour bar in the plot
+        legend.position.inside = c(0.5, y_bar_npc),           # centred, below the legend row
+        legend.justification   = c(0.5, 0.5),
+        legend.title = element_text(size = 8),
+        legend.text  = element_text(size = 8),
+        plot.margin     = margin(3, 3, 3, 3, "mm"))
+
+p
+ggsave("figures/s4_garden_studies.png", p, width = fig_w, height = fig_h,
+       dpi = 600, bg = "white")
+```
+
+## Fig. S5: Study-dataset networks
+
+```{r figS5-networks}
+library(tidygraph)
+library(ggraph)
+
+df <- read_excel(path_xlsx, sheet = "datasets") %>%
+  mutate(across(everything(), as.character), model = label_models(model))
+
+parameters <- c("irrigated_area", "crop_distribution", "irrigation_efficiency",
+                "cropping_intensity", "crop_factor", "evapotranspiration",
+                "crop_calendar", "climate_forcing")
+titles <- paste0(letters[seq_along(parameters)], ". ",
+                 str_to_sentence(str_replace_all(parameters, "_", " ")))
+
+# Bipartite graph for one input: studies linked to the datasets they cite
+make_graph <- function(parameter) {
+  edges <- df %>%
+    select(model, study, reference = all_of(parameter)) %>%
+    separate_rows(reference, sep = ",|;") %>%
+    mutate(reference = str_trim(reference)) %>%
+    filter(!is.na(reference), reference != "")
+  igraph::graph_from_data_frame(select(edges, study, reference), directed = FALSE) %>%
+    as_tbl_graph() %>%
+    mutate(type   = if_else(name %in% edges$study, "Study", "Reference"),
+           model  = edges$model[match(name, edges$study)],
+           degree = centrality_degree())
+}
+
+# Common scales for every panel and for the shared legend ----------------------
+max_degree <- max(map_dbl(parameters, ~ max(as_tibble(make_graph(.x))$degree)))
+
+colour_scale <- scale_colour_manual(values = model_colors, limits = model_levels,
+                                    drop = FALSE, na.translate = FALSE, name = "Model",
+                                    guide = guide_legend(order = 1, nrow = 2,
+                                                         override.aes = list(size = 6)))
+size_scale   <- scale_size_continuous(limits = c(0, max_degree), range = c(3, 12),
+                                      breaks = pretty(c(0, max_degree), n = 4),
+                                      name = "Degree", guide = guide_legend(order = 2))
+
+# Network plot: study nodes coloured by model, dataset nodes grey and labelled
+make_network <- function(parameter, title) {
+  set.seed(123)                                           # reproducible layout
+  ggraph(make_graph(parameter), layout = "fr") +
+    geom_edge_link(alpha = 0.25, colour = "grey60") +
+    geom_node_point(aes(filter = type == "Study", size = degree, colour = model)) +
+    geom_node_point(aes(filter = type == "Reference", size = degree), colour = "grey70") +
+    geom_node_text(aes(filter = type == "Reference", label = name), repel = TRUE, size = 3.8) +
+    colour_scale +
+    size_scale +
+    ggtitle(title) +
+    theme_SNL(9, void = TRUE) +
+    theme(plot.title      = element_text(face = "bold", size = 11),
+          panel.border    = element_rect(colour = "black", fill = NA, linewidth = 0.6),
+          plot.margin     = margin(4, 4, 4, 4),
+          legend.position = "none")                       # legend added once, below
+}
+
+# Shared legend: a dummy plot that contains all nine models and the degree range
+legend_plot <- tibble(model  = factor(model_levels, levels = model_levels),
+                      degree = seq(0, max_degree, length.out = length(model_levels))) %>%
+  ggplot(aes(x = 1, y = 1, colour = model, size = degree)) +
+  geom_point() +
+  colour_scale +
+  size_scale +
+  theme_SNL(9, void = TRUE) +
+  theme(legend.position = "bottom")
+shared_legend <- cowplot::get_plot_component(legend_plot, "guide-box-bottom")
+
+# Panels in two columns, legend underneath
+p <- wrap_plots(map2(parameters, titles, make_network), ncol = 2) /
+  wrap_elements(full = shared_legend) +
+  plot_layout(heights = c(1, 0.06))
+
+p
+ggsave("figures/s5_network.png", p, width = 10, height = 14, dpi = 600, bg = "white")
+```
+
+## Fig. S6: Dataset and method alternatives for each input
+```{r figS6-dataset-tiles}
+# Panels: column names in matrix.xlsx sheet 'datasets', assumption IDs and titles
+features <- tribble(
+  ~feature,                ~id,   ~label,
+  "irrigated_area",        "A11", "Irrigated area (A11)",
+  "crop_distribution",     "A10", "Crop distribution (A10)",
+  "cropping_intensity",    "A21", "Cropping intensity (A21)",
+  "crop_calendar",         "A22", "Crop calendar (A22)",
+  "crop_factor",           "B13", "Crop factor (B13)",
+  "irrigation_type",       "B20", "Irrigation type (B20)",
+  "irrigation_efficiency", "B33", "Irrigation efficiency (B33)",
+  "evapotranspiration",    "D1",  "Evapotranspiration formula (D1)",
+  "effective_rainfall",    "D4",  "Effective rainfall (D4)",
+  "climate_forcing",       "D5",  "Climate forcing (D5)"
+)
+
+# Used by the models (blue) ----------------------------------------------------
+used <- read_excel(path_xlsx, sheet = "datasets") %>%
+  mutate(across(everything(), as.character), model = label_models(model)) %>%
+  select(model, any_of(features$feature)) %>%
+  pivot_longer(-model, names_to = "feature", values_to = "reported", values_drop_na = TRUE) %>%
+  separate_rows(reported, sep = ",\\s*") %>%
+  mutate(family = str_trim(reported)) %>%       # names harmonised in the sheet itself
+  distinct(model, feature, family) %>%
+  count(feature, family, name = "n_models")
+
+# Available but not used (grey) ------------------------------------------------
+# Irrigated area: the ten global maps compiled by Puy et al. (Table S1). Names
+# matching a model dataset (GMIA, MIRCA2000) stay blue via the anti_join below.
+# Add rows here for other assumptions as they are documented.
+available <- tribble(
+  ~feature,         ~family,
+  "irrigated_area", "GMIA",
+  "irrigated_area", "MIRCA2000",
+  "irrigated_area", "Meier et al. 2018",
+  "irrigated_area", "GIAM",
+  "irrigated_area", "GRIPC",
+  "irrigated_area", "Nagaraj et al. 2021",
+  "irrigated_area", "MIRCA-OS",
+  "irrigated_area", "SPAM2010",
+  "irrigated_area", "GAEZ+2015",
+  "irrigated_area", "LUH2"
+)
+
+outside <- available %>%
+  anti_join(used, by = c("feature", "family")) %>%
+  mutate(n_models = 0L)
+
+# Options per assumption (for the text) -----------------------------------------
+pool <- bind_rows(used, outside) %>%
+  summarise(n_used = sum(n_models > 0), n_all = n(), .by = feature)
+
+# Tiles: two columns of panels -------------------------------------------------
+grid_pos <- function(k) tibble(grid_row = factor(ceiling(k / 2)), grid_col = factor(2 - k %% 2))
+
+plot_df <- bind_rows(used, outside) %>%
+  filter(feature %in% features$feature) %>%
+  mutate(status = if_else(n_models > 0, "Used by models", "Available, not used by models")) %>%
+  arrange(feature, desc(n_models), family) %>%
+  mutate(pos = row_number(), .by = feature) %>%
+  mutate(n_label = if_else(n_models > 0, as.character(n_models), ""),
+         grid_pos(match(feature, features$feature)))
+
+titles <- features %>%
+  mutate(grid_pos(row_number())) %>%
+  mutate(grid_row = factor(grid_row, levels = levels(plot_df$grid_row)))
+
+# Plot -------------------------------------------------------------------------
+p <- ggplot(plot_df, aes(y = -pos)) +
+  geom_tile(aes(x = 0.5, fill = status), width = 1, height = 0.84) +
+  geom_text(aes(x = 0.02, label = family, colour = if_else(n_models > 0, "white", "#0b0b0b")),
+            hjust = 0, size = pt(6)) +                                  # dataset names
+  geom_text(aes(x = 0.98, label = n_label), hjust = 1, size = pt(6),
+            colour = "white", fontface = "bold") +                      # models using it
+  geom_text(data = titles, aes(x = 0, y = 0.1, label = label),            # assumption titles
+            hjust = 0, vjust = 0, size = pt(6), fontface = "bold") +
+  facet_grid(grid_row ~ grid_col, scales = "free_y", space = "free_y") +
+  scale_fill_manual(values = c("Used by models" = "#2a78d6",
+                               "Available, not used by models" = "#e3e2dd"),
+                    breaks = c("Used by models", "Available, not used by models"),
+                    name   = "Number on the right indicates\nmodels (of 9) using the dataset",
+                    guide  = guide_legend(title.position = "bottom")) +
+  scale_colour_identity() +
+  scale_x_continuous(limits = c(0, 1), expand = c(0, 0)) +
+  scale_y_continuous(expand = expansion(add = c(0.5, 1.1))) +
+  coord_cartesian(clip = "off") +
+  theme_SNL(7, void = TRUE) +
+  theme(strip.text = element_blank(),
+        panel.spacing.x = unit(10, "pt"), panel.spacing.y = unit(4, "pt"),
+        legend.position        = "inside",
+        legend.position.inside = c(0.02, 0.02),
+        legend.justification   = c(0, 0),
+        legend.direction       = "vertical",
+        legend.text  = element_text(size = 6),
+        legend.title = element_text(size = 6, colour = "#52514e", margin = margin(t = 3)),
+        plot.margin  = margin(6, 6, 6, 6))
+
+p
+ggsave("figures/s6_dataset.png", p, width = 4, height = 5.5, dpi = 300, bg = "white")
+```
+
+```{r figS6-variants}
+# Dataset-resolved variants of the published recipes ---------------------------
+# Variants of a recipe = product of the options for the data assumptions it makes
+opts <- pool %>%
+  right_join(features, by = "feature") %>%
+  mutate(across(c(n_used, n_all), ~ coalesce(.x, 1L)))
+
+n_used <- setNames(opts$n_used, opts$id)   # options among datasets used by models
+n_all  <- setNames(opts$n_all,  opts$id)   # plus the unused irrigated-area maps
+
+recipes <- read_excel(path_xlsx, sheet = "matrix") %>%
+  mutate(across(matches("^[A-E][0-9]+$"), ~ coalesce(as.numeric(.x), 0))) %>%
+  distinct(across(matches("^[A-E][0-9]+$")), .keep_all = TRUE)   # 56 unique recipes
+
+variants <- recipes %>%
+  select(model, study, all_of(opts$id)) %>%
+  pivot_longer(all_of(opts$id), names_to = "id", values_to = "present") %>%
+  filter(present == 1) %>%
+  summarise(data_assumptions        = paste(id, collapse = " "),
+            product                 = paste(n_used[id], collapse = " x "),
+            variants_used           = prod(n_used[id]),
+            variants_with_unused_IA = prod(n_all[id]),
+            .by = c(model, study)) %>%
+  right_join(select(recipes, model, study), by = c("model", "study")) %>%   # keep recipes with no data assumption
+  mutate(product = coalesce(product, "1"),
+         across(starts_with("variants"), ~ coalesce(.x, 1)))
+
+write.csv(variants, "data/dataset_variants_by_recipe.csv", row.names = FALSE)
+
+tibble(recipes                 = nrow(variants),
+       variants_used           = sum(variants$variants_used),
+       fold_used               = variants_used / recipes,
+       variants_with_unused_IA = sum(variants$variants_with_unused_IA),
+       fold_with_unused_IA     = variants_with_unused_IA / recipes)
+```
+
+
+# Tables
+
+## Defensible models within the garden of forking paths
+
+```{r tables-defensible}
+# Functions --------------------------------------------------------------------
+# "1st_order" sheet: symmetric 0/1 incompatibility matrix, zero diagonal
+read_incompatibility <- function() {
+  inc <- read_excel(path_xlsx, sheet = "1st_order")
+  m   <- sapply(inc[, -1], function(z) as.numeric(as.character(z)))
+  m[is.na(m)] <- 0
+  dimnames(m) <- list(trimws(as.character(inc[[1]])), trimws(colnames(inc)[-1]))
+  m <- ((m + t(m)) > 0) * 1
+  diag(m) <- 0
+  m
+}
+
+# Number of compatible configurations = independent sets of the
+# incompatibility graph. Counted per connected component (product), by
+# branching on the vertex v of highest degree, with memoisation:
+#   N(S) = N(S without v) + N(S without v and its neighbours)
+count_compatible <- function(inc_mat) {
+  memo  <- new.env()
+  count <- function(S) {
+    if (length(S) == 0) return(1)
+    key <- paste(sort(S), collapse = ",")
+    if (!is.null(memo[[key]])) return(memo[[key]])
+    sub <- inc_mat[S, S, drop = FALSE]
+    deg <- rowSums(sub)
+    res <- if (all(deg == 0)) 2^length(S) else {
+      v <- S[which.max(deg)]
+      count(setdiff(S, v)) + count(setdiff(S, c(v, S[sub[v, ] == 1])))
+    }
+    memo[[key]] <- res
+    res
+  }
+  g     <- igraph::graph_from_adjacency_matrix(inc_mat, mode = "undirected")
+  comps <- split(rownames(inc_mat), igraph::components(g)$membership)
+  prod(sapply(comps, count))
+}
+
+# Order-free key of an assumption pair ("A1 B2" for both A1-B2 and B2-A1)
+pair_key <- function(a, b) if_else(a < b, paste(a, b), paste(b, a))
+
+# All pairs covered by the criteria, in order of priority (1, 2, 3a, 3b)
+criterion_pairs <- function() {
+  cross <- function(a, b, crit) expand_grid(a = a, b = b) %>% mutate(criterion = crit)
+  bind_rows(
+    cross(scheme_SM, scheme_ET, "1"),
+    map_dfr(decision_nodes, ~ tibble(a = combn(.x, 2)[1, ], b = combn(.x, 2)[2, ])) %>%
+      mutate(criterion = "2"),
+    map_dfr(crit_3a, ~ cross(.x[[1]], .x[[2]], "3a")),
+    map_dfr(crit_3b, ~ cross(.x[[1]], .x[[2]], "3b"))
+  ) %>%
+    mutate(key = pair_key(a, b))
+}
+
+criterion_labels <- c("1"  = "1 framework compatibility",
+                      "2"  = "2 alternative formulations",
+                      "3a" = "3a prescribed vs simulated",
+                      "3b" = "3b prerequisite dependency")
+
+mat     <- read_matrix()
+inc_mat <- read_incompatibility()
+ids     <- rownames(inc_mat)
+D       <- usage_matrix(mat, ids) # one defensible model per study
+meta    <- mat %>% select(model, study) %>% mutate(scheme = unname(model_scheme[model]))
+alt_ids <- unlist(decision_nodes)
+
+# Compatibility of each study's path -------------------------------------------
+inc_between <- inc_mat
+for (v in decision_nodes) inc_between[v, v] <- 0  # alternatives explored, not conflicts
+
+sm_ids <- intersect(scheme_SM, ids)
+et_ids <- intersect(scheme_ET, ids)
+dep_3b <- intersect(crit_3b[[1]][[2]], ids)
+
+# Incompatibility matrix admissible on one path (r = assumptions used)
+path_conflicts <- function(r, scheme) {
+  m <- inc_between
+  if (scheme == "Hybrid") { m[sm_ids, et_ids] <- 0; m[et_ids, sm_ids] <- 0 }
+  if (r["B23"])           { m["B22", dep_3b] <- 0;  m[dep_3b, "B22"] <- 0 }
+  m
+}
+
+n_conflicts <- map_dbl(seq_len(nrow(D)), function(i) {
+  r <- D[i, ]
+  sum(path_conflicts(r, meta$scheme[i])[r, r]) / 2
+})
+compatible            <- n_conflicts == 0
+explores_alternatives <- map_lgl(seq_len(nrow(D)), function(i)
+  any(map_lgl(decision_nodes, ~ sum(D[i, .x]) > 1)))
+config_key            <- apply(D, 1, paste, collapse = "")
+
+# Remaining conflicts, classified by criterion (priority 1 > 3a > 3b)
+crit_tab  <- criterion_pairs() %>% filter(criterion != "2") %>% distinct(key, .keep_all = TRUE)
+conflicts <- map_dfr(which(!compatible), function(i) {
+  on <- names(which(D[i, ]))
+  m  <- path_conflicts(D[i, ], meta$scheme[i])[on, on, drop = FALSE]
+  pr <- which(m == 1 & upper.tri(m), arr.ind = TRUE)
+  tibble(model = meta$model[i], scheme = meta$scheme[i], study = meta$study[i],
+         a = on[pr[, 1]], b = on[pr[, 2]])
+})
+conflicts <- if (nrow(conflicts) == 0) tibble(note = "no remaining conflicts") else
+  conflicts %>%
+  mutate(key       = pair_key(a, b),
+         criterion = coalesce(unname(criterion_labels[crit_tab$criterion[match(key, crit_tab$key)]]),
+                              "unclassified"),
+         pair      = paste(a, b, sep = "-")) %>%
+  select(model, scheme, study, pair, criterion)
+
+# Size of the three spaces -----------------------------------------------------
+n_full       <- 2^length(ids)
+n_compatible <- count_compatible(inc_mat)
+space <- tibble(
+  space = c("Full factorial (2^n)", "Compatible (1st_order)",
+            "Defensible (distinct study configurations)", "Defensible and compatible"),
+  configurations = c(n_full, n_compatible, n_distinct(config_key),
+                     n_distinct(config_key[compatible]))
+) %>%
+  mutate(fraction_of_full       = configurations / n_full,
+         fraction_of_compatible = configurations / n_compatible)
+print(space, digits = 3)
+
+# Alternatives explored vs unexplored ------------------------------------------
+# By decision node
+node_tab <- imap_dfr(decision_nodes, function(v, node) {
+  u   <- D[, v, drop = FALSE]
+  trv <- rowSums(u) > 0
+  tibble(node                    = node,
+         alternatives            = length(v),
+         studies                 = sum(trv),
+         model_families          = n_distinct(meta$model[trv]),
+         studies_using_several   = sum(rowSums(u) > 1),
+         alternatives_explored   = sum(colSums(u) > 0),
+         alternatives_unexplored = length(v) - sum(colSums(u) > 0),
+         uses_per_alternative    = paste0(v, " (", colSums(u), ")", collapse = ", "))
+})
+
+# By defensible model (study)
+dm_tab <- map_dfr(seq_len(nrow(D)), function(i) {
+  r     <- D[i, ]
+  trv   <- Filter(function(v) any(r[v]), decision_nodes)
+  avail <- length(unlist(trv))
+  used  <- sum(r[unlist(trv)])
+  tibble(model = meta$model[i], scheme = meta$scheme[i], study = meta$study[i],
+         explores_alternatives   = explores_alternatives[i],
+         assumptions_used        = sum(r),
+         assumptions_on_nodes    = sum(r[alt_ids]),
+         nodes_traversed         = length(trv),
+         alternatives_available  = avail,
+         alternatives_explored   = used,
+         alternatives_unexplored = avail - used,
+         compatible              = compatible[i])
+})
+
+# By model family: alternatives explored by any of its studies
+model_tab <- map_dfr(split(seq_len(nrow(D)), meta$model), function(i) {
+  u     <- D[i, , drop = FALSE]
+  trv   <- Filter(function(v) any(u[, v]), decision_nodes)
+  avail <- length(unlist(trv))
+  expl  <- sum(map_int(trv, ~ sum(colSums(u[, .x, drop = FALSE]) > 0)))
+  tibble(model = meta$model[i[1]], scheme = meta$scheme[i[1]], studies = length(i),
+         nodes_traversed = length(trv), alternatives_available = avail,
+         alternatives_explored = expl, fraction_unexplored = 1 - expl / avail)
+})
+
+# By irrigation scheme
+scheme_tab <- dm_tab %>%
+  summarise(studies = n(), compatible = sum(compatible),
+            alternatives_available = sum(alternatives_available),
+            alternatives_explored  = sum(alternatives_explored),
+            fraction_unexplored    = 1 - alternatives_explored / alternatives_available,
+            .by = scheme)
+
+# Representation approaches (criterion 3a): prescribed vs simulated ------------
+approach_groups <- list("Crop calendar" = crit_3a[[1]], "Cropping intensity" = crit_3a[[2]])
+approach_tab <- imap_dfr(approach_groups, function(grp, decision) {
+  pr  <- rowSums(D[, intersect(grp[[1]], ids), drop = FALSE]) > 0
+  si  <- rowSums(D[, intersect(grp[[2]], ids), drop = FALSE]) > 0
+  fam <- tibble(model = meta$model, pr, si) %>%
+    summarise(p = any(pr), s = any(si), .by = model)
+  tibble(decision               = decision,
+         studies_traversing     = sum(pr | si),
+         studies_prescribed     = sum(pr & !si),
+         studies_simulated      = sum(si & !pr),
+         studies_both           = sum(pr & si),
+         models_prescribed_only = sum(fam$p & !fam$s),
+         models_simulated_only  = sum(fam$s & !fam$p),
+         models_both            = sum(fam$p & fam$s))
+})
+
+# Datasets: options in the literature vs options used --------------------------
+ds <- read_excel(path_xlsx, sheet = "datasets")
+stopifnot(identical(trimws(ds$study), trimws(mat$study)))
+
+# Split a cell into lower-case dataset names
+split_ds <- function(x) {
+  if (is.na(x)) return(character(0))
+  v <- tolower(trimws(unlist(strsplit(as.character(x), "[,;]"))))
+  v[v != ""]
+}
+
+ds_inputs <- c("irrigated_area", "crop_distribution", "irrigation_efficiency",
+               "cropping_intensity", "crop_factor", "evapotranspiration",
+               "crop_calendar", "climate_forcing")
+dataset_tab <- map_dfr(ds_inputs, function(col) {
+  L         <- lapply(ds[[col]], split_ds)
+  opts      <- unique(unlist(L))
+  rep       <- lengths(L) > 0
+  per_model <- tapply(seq_along(L), ds$model, function(i) length(unique(unlist(L[i]))))
+  per_model <- per_model[per_model > 0]
+  top       <- sort(table(unlist(L)), decreasing = TRUE)
+  tibble(input                     = col,
+         options_in_literature     = length(opts),
+         studies_reporting         = sum(rep),
+         studies_using_several     = sum(lengths(L) > 1),
+         mean_options_per_study    = mean(lengths(L)[rep]),
+         model_families_reporting  = length(per_model),
+         mean_options_per_model    = mean(per_model),
+         mean_unexplored_per_model = mean(1 - per_model / length(opts)),
+         most_used                 = names(top)[1],
+         most_used_share           = as.numeric(top[1]) / sum(top))
+})
+
+# Garden extended with datasets: one dataset per input
+n_dataset_factorial <- prod(dataset_tab$options_in_literature)
+space_ext <- tibble(
+  space = c("Dataset combinations (one per input)",
+            "Compatible assumptions x dataset combinations"),
+  configurations = c(n_dataset_factorial, n_compatible * n_dataset_factorial))
+
+print(scheme_tab, digits = 2)
+print(model_tab, digits = 2)
+print(conflicts)
+print(space_ext, digits = 3)
+
+# Save -------------------------------------------------------------------------
+writexl::write_xlsx(
+  list(spaces = space, nodes = node_tab, studies = dm_tab,
+       model_families = model_tab, schemes = scheme_tab, approaches = approach_tab,
+       datasets = dataset_tab, space_with_datasets = space_ext,
+       remaining_conflicts = conflicts),
+  "data/defensible_space.xlsx")
+```
+
+```{r unexplored-defensible}
+# Requires objects from the "tables-defensible" chunk:
+#   D, meta, decision_nodes, path_conflicts(), config_key, model_levels, model_colors
+#
+# Conservative rules
+#   1. Unit of analysis = one defensible model (one published study-model path).
+#   2. Only nodes the defensible model traverses are counted (no penalty for
+#      nodes it does not represent).
+#   3. An unused alternative counts as unexplored only if it is ADMISSIBLE:
+#      swapping it into the path (one node changed, everything else kept)
+#      yields a configuration with no conflicts under criteria 1, 3a and 3b.
+#   4. Unexplored space = compatible one-swap neighbours of published paths
+#      that are not themselves published (no 2^n encoding involved).
+
+# Coherence of a path (r = logical vector of assumptions used)
+is_coherent <- function(r, scheme) {
+  m <- path_conflicts(r, scheme)
+  sum(m[r, r]) == 0
+}
+
+# Every single-node swap of every defensible model -----------------------------
+swap_tab <- map_dfr(seq_len(nrow(D)), function(i) {
+  r  <- D[i, ]
+  sc <- meta$scheme[i]
+  trv <- Filter(function(v) any(r[v]), decision_nodes)
+  imap_dfr(trv, function(v, node) {
+    map_dfr(v[!r[v]], function(a) {
+      r2 <- r
+      r2[v] <- FALSE                       # drop the published choice at this node
+      r2[a] <- TRUE                        # put the alternative in its place
+      tibble(dm = i, model = meta$model[i], scheme = sc, study = meta$study[i],
+             node = node, alternative = a,
+             admissible  = is_coherent(r2, sc),
+             used_by_any = any(D[, a]),    # used by at least one other defensible model
+             config      = paste(as.integer(r2), collapse = ""))
+    })
+  })
+})
+
+# Per defensible model ---------------------------------------------------------
+dm_cons <- map_dfr(seq_len(nrow(D)), function(i) {
+  r   <- D[i, ]
+  trv <- Filter(function(v) any(r[v]), decision_nodes)
+  s   <- filter(swap_tab, dm == i)
+  tibble(dm = i, model = meta$model[i], scheme = meta$scheme[i], study = meta$study[i],
+         nodes_traversed    = length(trv),
+         alternatives_used  = sum(r[unlist(trv)]),
+         unused_all         = nrow(s),
+         unused_admissible  = sum(s$admissible),
+         unused_inadmissible = nrow(s) - sum(s$admissible),
+         nodes_open         = n_distinct(s$node[s$admissible]))   # nodes with >= 1 admissible swap
+}) %>%
+  filter(nodes_traversed > 0) %>%
+  mutate(share_unexplored = unused_admissible / (alternatives_used + unused_admissible))
+
+summ <- function(x) tibble(median = median(x), min = min(x), max = max(x))
+
+cons_overall <- dm_cons %>%
+  summarise(defensible_models = n(),
+            used = sum(alternatives_used),
+            unused_admissible = sum(unused_admissible),
+            unused_inadmissible = sum(unused_inadmissible),
+            pooled_share = unused_admissible / (used + unused_admissible),
+            median_share = median(share_unexplored),
+            min_share = min(share_unexplored), max_share = max(share_unexplored),
+            all_nodes_closed = sum(unused_admissible == 0))
+
+cons_scheme <- dm_cons %>%
+  summarise(defensible_models = n(),
+            pooled_share = sum(unused_admissible) /
+              sum(alternatives_used + unused_admissible),
+            median_share = median(share_unexplored), .by = scheme)
+
+cons_model <- dm_cons %>%
+  summarise(defensible_models = n(),
+            median_share = median(share_unexplored),
+            min_share = min(share_unexplored), max_share = max(share_unexplored),
+            .by = model)
+
+# Per node: how often defensible models leave an admissible alternative unused
+cons_node <- imap_dfr(decision_nodes, function(v, node) {
+  trv <- which(rowSums(D[, v, drop = FALSE]) > 0)
+  s   <- filter(swap_tab, node == !!node, admissible)
+  tibble(node = node, alternatives = length(v),
+         defensible_models = length(trv),
+         models_with_open_alt = n_distinct(s$dm),
+         alternatives_never_used = sum(colSums(D[, v, drop = FALSE]) == 0),
+         never_used_but_admissible = n_distinct(s$alternative[!s$used_by_any]))
+})
+
+# One-swap neighbourhood of the published configurations -----------------------
+neigh <- swap_tab %>%
+  filter(admissible) %>%
+  mutate(published = config %in% config_key)
+
+neighbourhood <- tibble(
+  published_configurations = n_distinct(config_key),
+  admissible_swaps         = nrow(neigh),
+  distinct_neighbours      = n_distinct(neigh$config),
+  neighbours_published     = n_distinct(neigh$config[neigh$published]),
+  neighbours_unexplored    = n_distinct(neigh$config[!neigh$published])
+) %>%
+  mutate(ratio_unexplored_to_published = neighbours_unexplored / published_configurations)
+
+print(cons_overall, width = Inf)
+print(cons_scheme)
+print(cons_model, n = Inf)
+print(cons_node, n = Inf)
+print(neighbourhood, width = Inf)
+
+# Figure: replaces Fig. 3c ------------------------------------------------------
+dm_plot <- dm_cons %>% mutate(model = factor(model, levels = rev(model_levels)))
+dm_med  <- dm_plot %>% summarise(med = median(share_unexplored), n = n(), .by = model)
+
+p_c <- ggplot(dm_plot, aes(share_unexplored, model)) +
+  geom_vline(xintercept = median(dm_plot$share_unexplored), linetype = "22",
+             colour = "grey60", linewidth = 0.3) +
+  geom_point(aes(colour = model), size = 1.2, alpha = 0.6,
+             position = position_jitter(height = 0.15, width = 0, seed = 1)) +
+  geom_point(data = dm_med, aes(med, model), shape = "|", size = 4, colour = "grey15") +
+  geom_text(data = dm_med, aes(x = -0.13, y = model, label = paste0("n = ", n)),
+            hjust = 0, size = pt(6.5), colour = "grey45") +
+  scale_colour_manual(values = model_colors, guide = "none") +
+  scale_x_continuous(limits = c(-0.14, 1), breaks = seq(0, 1, 0.25),
+                     labels = scales::percent, expand = c(0, 0)) +
+  labs(x = "Admissible alternatives not considered (per defensible model)",
+       y = NULL, tag = "c") +
+  theme_SNL(7)
+p_c
+
+writexl::write_xlsx(
+  list(defensible_models = dm_cons, overall = cons_overall, schemes = cons_scheme,
+       model_families = cons_model, nodes = cons_node, swaps = swap_tab,
+       neighbourhood = neighbourhood),
+  "data/unexplored_defensible.xlsx")
+```

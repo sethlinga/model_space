@@ -1,0 +1,556 @@
+---
+title: "space"
+author: "Seth Nathaniel Linga"
+date: "`r Sys.Date()`"
+output:
+  pdf_document:
+    toc: true
+    number_sections: true
+  html_document:
+    toc: true
+output_dir: "code"
+---
+
+\newpage
+
+# Load packages
+
+```{r first, message=FALSE}
+# Load libraries ###############################################################
+
+library(readxl) 
+library(ggplot2)
+library(dplyr)
+library(tidyverse)
+```
+
+# Set directory and read data
+
+```{r data}
+# Load data ####################################################################
+
+setwd("~/Library/CloudStorage/OneDrive-UniversityofBirmingham/dawn/uncertainty_space/space")
+
+matrix <- read_excel("data/matrix.xlsx", sheet = "matrix")
+```
+
+```{r}
+matrix_long <- matrix %>%
+  pivot_longer(
+    cols = starts_with(c("A", "B", "C", "D", "E")),
+    names_to = "assumption_code",
+    values_to = "value"
+  )
+
+matrix_long <- matrix_long %>%
+  filter(value == 1)
+
+matrix_long <- matrix_long %>%
+  mutate(facet = recode(substr(assumption_code, 1, 1),
+                      "A" = "Crop and land use",
+                      "B" = "Irrigation practices",
+                      "C" = "Soil moisture",
+                      "D" = "Climate conditions",
+                      "E" = "Water availability"))
+
+matrix_summary <- matrix_long %>%
+  group_by(Model = `model`,
+           Study = `study`,
+           facet) %>%
+  summarise(count = n(), .groups = "drop") %>%
+  mutate(Model_Study = paste(Model, Study, sep = "_"))
+
+matrix_summary <- matrix_summary %>%
+  group_by(Model_Study) %>%
+  mutate(total = sum(count)) %>%
+  ungroup() %>%
+  arrange(Model, Study)
+
+matrix_summary$Model_Study <- factor(matrix_summary$Model_Study,
+                                levels = unique(matrix_summary$Model_Study))
+
+model_breaks <- matrix_summary %>%
+  distinct(Model, Model_Study) %>%
+  group_by(Model) %>%
+  summarise(last = max(as.numeric(Model_Study)))
+
+study <- ggplot(matrix_summary, aes(x = Model_Study, y = count, fill = facet)) +
+  geom_bar(stat = "identity", width = 0.8) +
+  geom_vline(xintercept = model_breaks$last + 0.5, linetype = "dashed") +
+  labs(
+    x = "Modelling studies",
+    y = "Count of assumptions",
+    fill = "Facet"
+  ) +
+  theme_bw() +
+  theme(
+    axis.title.x = element_text(size = 11),
+    axis.title.y = element_text(size = 11),
+    axis.text.x = element_text(size = 10, angle = 90, hjust = 1),
+    panel.grid = element_blank(),
+    legend.title = element_blank(),
+    legend.justification = "center",
+    legend.background = element_blank(),
+    legend.position = "top",
+    legend.text = element_text(size = 10)
+  )
+
+study
+
+```
+```{r}
+library(tidyverse)
+library(readxl)
+
+# =========================================================
+# 1. LOAD DATA
+# =========================================================
+
+setwd("~/Library/CloudStorage/OneDrive-UniversityofBirmingham/dawn/uncertainty_space/space")
+
+data <- read_excel("data/matrix.xlsx", sheet = "matrix")
+
+# =========================================================
+# 2. CONVERT TO LONG FORMAT (FIXED)
+# =========================================================
+
+long_data <- data %>%
+  pivot_longer(
+    cols = -c(model, type, study),   # <- FIXED HERE
+    names_to = "assumption",
+    values_to = "value"
+  ) %>%
+  mutate(
+    value = replace_na(value, 0)
+  )
+
+# =========================================================
+# 3. AGGREGATE TO MODEL × ASSUMPTION
+# =========================================================
+
+plot_data <- long_data %>%
+  group_by(model, assumption) %>%
+  summarise(
+    used = max(value, na.rm = TRUE),
+    .groups = "drop"
+  )
+
+# =========================================================
+# 4. ORDER ASSUMPTIONS
+# =========================================================
+
+assumption_order <- unique(plot_data$assumption)
+
+plot_data <- plot_data %>%
+  mutate(
+    assumption = factor(assumption, levels = rev(assumption_order))
+  )
+
+# =========================================================
+# 5. SPLIT ASSUMPTIONS INTO TWO PANELS (FIXED)
+# =========================================================
+
+# lock in current order (VERY IMPORTANT)
+assumption_order <- levels(plot_data$assumption)
+
+n_assumptions <- length(assumption_order)
+half_point <- ceiling(n_assumptions / 2)
+
+panel1_assumptions <- assumption_order[1:half_point]
+panel2_assumptions <- assumption_order[(half_point + 1):n_assumptions]
+
+plot_data <- plot_data %>%
+  mutate(
+    panel = case_when(
+      as.character(assumption) %in% panel1_assumptions ~ "Panel 1",
+      TRUE ~ "Panel 2"
+    )
+  )
+
+# =========================================================
+# 6. PLOT HEATMAP (IMPROVED CONSISTENCY)
+# =========================================================
+
+p <- ggplot(plot_data,
+            aes(x = model,
+                y = assumption,
+                fill = factor(used))) +
+
+  geom_tile(color = "grey85", linewidth = 0.25) +
+
+  scale_fill_manual(
+    values = c("0" = "white", "1" = "black"),
+    guide = "none"
+  ) +
+
+  facet_wrap(~panel, ncol = 2, scales = "free_y") +
+
+  labs(
+    x = "Model",
+    y = "Assumption"
+  ) +
+
+  theme_bw(base_size = 11) +
+
+  theme(
+    panel.grid = element_blank(),
+    strip.background = element_blank(),
+    strip.text = element_text(face = "bold"),
+    axis.text.x = element_text(angle = 45, hjust = 1, vjust = 1),
+    axis.text.y = element_text(size = 6),
+    panel.spacing = unit(1.2, "cm")
+  )
+
+# =========================================================
+# 7. SAVE FIGURE
+# =========================================================
+p 
+
+ggsave(
+  "assumption_heatmap.png",
+  p,
+  width = 14,
+  height = 18,
+  dpi = 600
+)
+```
+
+
+
+```{r}
+
+#Summary of assumptions per model
+matrix_model <- matrix %>%
+  group_by(model) %>%          #Split the dataset into groups based on model
+  summarise(                   #Collapse each group into a single row
+    across(                    #Apply a function to multiple columns at once
+      -c(type, study),         #Use all columns except these
+      ~ as.integer(any(.x == 1, na.rm = TRUE))),       #any() returns TRUE if at least one 1 exists, na.rm = TRUE: ignores NA
+    .groups = "drop"           #Remove grouping after summarising
+  )
+
+library(UpSetR)
+
+model_list <- matrix_model %>%
+  as.data.frame() %>%
+  column_to_rownames("model")
+
+list_input <- apply(model_list, 1,                    #Convert matrix to a list of sets, one model at a time
+                    function(x) names(x)[x == 1])     #Selecting assumption columns with value 1 
+
+upset <- UpSetR::upset(
+  fromList(list_input),        #Transforms list into a binary matrix
+  nsets = length(list_input),  #Number of sets (models)
+  nintersects = 40,            #Maximum number of intersections shown
+  order.by = c("degree"),      #Sort intersections by size
+  decreasing = c(FALSE),       #Sort from largest to smallest
+  sets.x.label = "Count of assumptions",
+  mainbar.y.label = "Intersection size"
+)
+
+png("figures/upset.png", width = 10, height = 5, units = "in", res = 600)
+
+upset
+
+```
+
+```{r}
+#Summary of assumptions per model
+matrix_model <- matrix %>%
+  group_by(model) %>%          #Split the dataset into groups based on model
+  summarise(                   #Collapse each group into a single row
+    across(                    #Apply a function to multiple columns at once
+      -c(type, study),         #Use all columns except these
+      ~ as.integer(any(.x == 1, na.rm = TRUE))),       #any() returns TRUE if at least one 1 exists, na.rm = TRUE: ignores NA
+    .groups = "drop"           #Remove grouping after summarising
+  )
+
+# 1. Prepare data
+model_names <- matrix_model$model
+matrix_binary <- as.matrix(matrix_model[, -1])
+
+n_models <- nrow(matrix_binary)
+
+# 2. Jaccard function (row-wise!)
+jaccard_sim <- function(x, y) {
+  intersection <- sum(x & y)
+  union <- sum(x | y)
+  if (union == 0) return(NA)  # avoid NaN
+  intersection / union
+}
+
+# 3. Compute Jaccard matrix
+jaccard_matrix <- outer(
+  1:n_models,
+  1:n_models,
+  Vectorize(function(i, j)
+    jaccard_sim(matrix_binary[i, ], matrix_binary[j, ])
+  )
+)
+
+# 4. Assign names
+rownames(jaccard_matrix) <- model_names
+colnames(jaccard_matrix) <- model_names
+
+heat <- heatmap(
+  jaccard_matrix,
+  Rowv = NA,
+  Colv = NA,
+  col = colorRampPalette(c("white", "orange", "red"))(100),
+  scale = "none",
+  main = ""
+)
+
+heat
+
+```
+
+```{r}
+
+library(readxl)
+library(dplyr)
+library(tidyr)
+library(stringr)
+library(igraph)
+library(ggraph)
+library(ggplot2)
+
+# -----------------------------
+# IMPORT DATA
+# -----------------------------
+setwd("~/Library/CloudStorage/OneDrive-UniversityofBirmingham/dawn/uncertainty_space/space")
+
+# Read sheet
+df <- read_excel("data/matrix.xlsx", sheet = "input")
+
+# -----------------------------
+# SELECT PARAMETER
+# -----------------------------
+parameter_col <- "evapotranspiration"
+
+# -----------------------------
+# USE ONLY STUDY NAME AS LABEL
+# -----------------------------
+df <- df %>%
+  mutate(study_label = study)
+
+# -----------------------------
+# CREATE EDGE LIST
+# -----------------------------
+edges <- df %>%
+  select(model, study_label, all_of(parameter_col)) %>%
+  rename(reference = all_of(parameter_col)) %>%
+  
+  filter(!is.na(reference),
+         reference != "") %>%
+  
+  separate_rows(reference, sep = ",|;") %>%
+  
+  mutate(reference = str_trim(reference)) %>%
+  
+  filter(reference != "")
+
+# -----------------------------
+# CREATE GRAPH
+# -----------------------------
+g <- graph_from_data_frame(
+  d = edges[, c("study_label", "reference")],
+  directed = FALSE
+)
+
+# -----------------------------
+# NODE TYPES
+# -----------------------------
+V(g)$node_type <- ifelse(
+  V(g)$name %in% edges$study_label,
+  "Study",
+  "Reference"
+)
+
+# -----------------------------
+# ASSIGN MODEL TO STUDY NODES
+# -----------------------------
+study_model <- edges %>%
+  distinct(study_label, model)
+
+V(g)$model <- NA
+
+for(i in 1:nrow(study_model)){
+
+  V(g)$model[V(g)$name == study_model$study_label[i]] <-
+    study_model$model[i]
+
+}
+
+# Reference nodes remain gray
+V(g)$model[is.na(V(g)$model)] <- "Reference"
+
+# Degree
+V(g)$degree <- degree(g)
+
+# -----------------------------
+# PLOT
+# -----------------------------
+set.seed(123)
+
+p <- ggraph(g, layout = "fr") +
+
+  geom_edge_link(
+    alpha = 0.25,
+    colour = "grey70"
+  ) +
+
+  geom_node_point(
+    aes(size = degree,
+        color = model),
+    alpha = 0.9
+  ) +
+
+  geom_node_text(
+    aes(label = name),
+    repel = TRUE,
+    size = 3
+  ) +
+
+  scale_size(range = c(3, 12)) +
+
+  theme_void()
+
+print(p)
+
+# -----------------------------
+# SAVE
+# -----------------------------
+ggsave(
+  paste0("network_", parameter_col, ".png"),
+  p,
+  width = 14,
+  height = 10,
+  dpi = 300
+)
+```
+
+```{r eval=FALSE}
+library(readxl)
+library(writexl)
+
+setwd("~/Library/CloudStorage/OneDrive-UniversityofBirmingham/dawn/uncertainty_space/space")
+
+# Read sheet
+df <- read_excel("data/matrix.xlsx", sheet = "1st_order")
+
+# Assumption names
+assumptions <- df[[1]]
+
+# Remove first column
+mat_df <- df[, -1]
+
+# Convert to numeric matrix
+mat <- as.matrix(
+  sapply(mat_df, function(x) as.numeric(as.character(x)))
+)
+
+# Replace blanks with 0
+mat[is.na(mat)] <- 0
+
+# Assign names
+rownames(mat) <- assumptions
+colnames(mat) <- colnames(mat_df)
+
+# Build pairwise list (upper triangle only)
+results <- data.frame(
+  A = character(),
+  B = character(),
+  compatibility = numeric()
+)
+
+for(i in 1:(nrow(mat) - 1)) {
+  for(j in (i + 1):ncol(mat)) {
+
+    results <- rbind(
+      results,
+      data.frame(
+        A = rownames(mat)[i],
+        B = colnames(mat)[j],
+        compatibility = mat[i, j]
+      )
+    )
+  }
+}
+
+# Export
+write_xlsx(
+  list(first_order_pairs = results),
+  "first_order_pairs.xlsx"
+)
+
+```
+
+```{r eval=FALSE}
+library(readxl)
+library(writexl)
+
+setwd("~/Library/CloudStorage/OneDrive-UniversityofBirmingham/dawn/uncertainty_space/space")
+
+df <- read_excel("data/first_order_pairs.xlsx", sheet = "first_order_pairs")
+
+assumptions <- unique(c(df$A, df$B))
+
+# INCOMPATIBLE pair function (since 1 = incompatible)
+is_incompatible <- function(x, y, df) {
+  any(
+    (df$A == x & df$B == y & df$compatibility == 1) |
+    (df$A == y & df$B == x & df$compatibility == 1)
+  )
+}
+
+triplets <- combn(assumptions, 3)
+
+results <- data.frame(
+  A = character(),
+  B = character(),
+  C = character(),
+  incompatibility = numeric()
+)
+
+for(i in seq_len(ncol(triplets))) {
+
+  combo <- triplets[, i]
+  A <- combo[1]
+  B <- combo[2]
+  C <- combo[3]
+
+  # triplet is incompatible if ANY pair is incompatible
+  incompatible <- (
+    is_incompatible(A, B, df) |
+    is_incompatible(A, C, df) |
+    is_incompatible(B, C, df)
+  )
+
+  results <- rbind(
+    results,
+    data.frame(
+      A = A,
+      B = B,
+      C = C,
+      incompatibility = as.integer(incompatible)
+    )
+  )
+}
+
+write_xlsx(
+  list(second_order = results),
+  "second_order_triplets.xlsx"
+)
+```
+
+
+
+
+
+
+
+
+
+
+
